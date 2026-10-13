@@ -21,6 +21,7 @@ metkit = {version="1.22.0", optional = true}
 
 [features]
 default = []
+mars-server-support = ["dep:eckit"]
 # Enable FDB (Fields DataBase) support via rsfdb.
 # When enabling this feature you must also add rsfdb to your own workspace
 # dependencies, e.g.:
