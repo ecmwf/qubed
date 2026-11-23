@@ -3,6 +3,7 @@ pub mod fdb;
 #[cfg(feature = "fdb-support")]
 pub mod fdb_compact;
 pub mod from_constraints;
+pub mod hda_stac;
 pub mod mars_list;
 #[cfg(feature = "opendata-support")]
 pub mod opendata;

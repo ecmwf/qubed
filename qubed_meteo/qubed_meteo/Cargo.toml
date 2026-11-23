@@ -44,3 +44,7 @@ required-features = ["rsfdb-support"]
 name = "ingest_stac_collections"
 required-features = ["opendata-support"]
 
+[[example]]
+name = "ingest_hda_stac_collections"
+required-features = ["opendata-support"]
+
