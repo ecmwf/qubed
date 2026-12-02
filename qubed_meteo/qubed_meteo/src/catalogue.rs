@@ -43,32 +43,94 @@ pub struct LocationRequests {
 
 fn climate_dt_keys() -> Vec<&'static str> {
     vec![
-        "class", "dataset", "activity", "experiment", "generation", "model", "realization",
-        "expver", "stream", "date", "year", "month", "resolution", "type", "levtype", "time",
-        "levelist", "param",
+        "class",
+        "dataset",
+        "activity",
+        "experiment",
+        "generation",
+        "model",
+        "realization",
+        "expver",
+        "stream",
+        "date",
+        "year",
+        "month",
+        "resolution",
+        "type",
+        "levtype",
+        "time",
+        "levelist",
+        "param",
     ]
 }
 
 fn extremes_dt_keys() -> Vec<&'static str> {
     vec![
-        "class", "dataset", "expver", "stream", "date", "year", "month", "time", "type",
-        "levtype", "step", "levelist", "param", "frequency", "direction",
+        "class",
+        "dataset",
+        "expver",
+        "stream",
+        "date",
+        "year",
+        "month",
+        "time",
+        "type",
+        "levtype",
+        "step",
+        "levelist",
+        "param",
+        "frequency",
+        "direction",
     ]
 }
 
 fn on_demand_extremes_dt_keys() -> Vec<&'static str> {
     vec![
-        "class", "dataset", "expver", "stream", "date", "year", "month", "time", "type",
-        "georef", "levtype", "step", "number", "levelist", "param", "frequency", "direction",
-        "ident", "instrument", "channel",
+        "class",
+        "dataset",
+        "expver",
+        "stream",
+        "date",
+        "year",
+        "month",
+        "time",
+        "type",
+        "georef",
+        "levtype",
+        "step",
+        "number",
+        "levelist",
+        "param",
+        "frequency",
+        "direction",
+        "ident",
+        "instrument",
+        "channel",
     ]
 }
 
 fn default_keys() -> Vec<&'static str> {
     vec![
-        "class", "dataset", "stream", "activity", "resolution", "expver", "experiment",
-        "generation", "model", "realization", "type", "date", "year", "month", "time", "datetime",
-        "levtype", "levelist", "step", "param",
+        "class",
+        "dataset",
+        "stream",
+        "activity",
+        "resolution",
+        "expver",
+        "experiment",
+        "generation",
+        "model",
+        "realization",
+        "type",
+        "date",
+        "year",
+        "month",
+        "time",
+        "datetime",
+        "levtype",
+        "levelist",
+        "step",
+        "param",
     ]
 }
 
@@ -120,8 +182,10 @@ pub fn parse_request(json_str: &str) -> Result<Selection, String> {
             }
             other => vec![json_value_to_string(other)?],
         };
-        let values: Vec<String> =
-            values.into_iter().flat_map(|v| v.split(',').map(String::from).collect::<Vec<_>>()).collect();
+        let values: Vec<String> = values
+            .into_iter()
+            .flat_map(|v| v.split(',').map(String::from).collect::<Vec<_>>())
+            .collect();
         out.insert(k.clone(), values);
     }
     Ok(out)
@@ -341,7 +405,11 @@ fn build_normalised(
 /// back to `"default"`.
 pub type KeyOrders = HashMap<String, Vec<String>>;
 
-pub fn key_order_for(key_orders: &KeyOrders, dataset_hint: &str, selection: &Selection) -> Vec<String> {
+pub fn key_order_for(
+    key_orders: &KeyOrders,
+    dataset_hint: &str,
+    selection: &Selection,
+) -> Vec<String> {
     let ds_name = match selection.get("dataset") {
         Some(v) if v.len() == 1 => v[0].as_str(),
         _ => dataset_hint,
@@ -351,7 +419,8 @@ pub fn key_order_for(key_orders: &KeyOrders, dataset_hint: &str, selection: &Sel
 
 pub fn select(qube: &Qube, selection: &Selection) -> Result<Qube, String> {
     let owned = selection_to_coords(selection);
-    let sel: Vec<(&str, Coordinates)> = owned.iter().map(|(k, c)| (k.as_str(), c.clone())).collect();
+    let sel: Vec<(&str, Coordinates)> =
+        owned.iter().map(|(k, c)| (k.as_str(), c.clone())).collect();
     qube.select(&sel, SelectMode::Default).map_err(|e| format!("select error: {e}"))
 }
 
@@ -382,7 +451,8 @@ pub fn mars_requests(
     if selection.is_empty() {
         return Ok(Vec::new());
     }
-    let mut out = requests_for_selected(&select(qube, selection)?, selection, key_orders, dataset_hint)?;
+    let mut out =
+        requests_for_selected(&select(qube, selection)?, selection, key_orders, dataset_hint)?;
     // An unmatched selection yields a single empty request internally (the
     // browser UI shows this as "nothing picked yet"); API callers only care
     // about requests that actually describe data.
@@ -433,7 +503,9 @@ fn requests_for_selected(
     let dcs_raw = sub.to_datacubes();
     let branches: Vec<Vec<Option<Vec<String>>>> = dcs_raw
         .iter()
-        .map(|dc| order.iter().map(|k| dc.coordinates().get(k).map(coords_to_sorted_values)).collect())
+        .map(|dc| {
+            order.iter().map(|k| dc.coordinates().get(k).map(coords_to_sorted_values)).collect()
+        })
         .collect();
 
     let mut cardinality: Vec<HashSet<&str>> = vec![HashSet::new(); order.len()];
@@ -520,6 +592,36 @@ impl Catalogue {
         }
     }
 
+    /// Overlay caller-supplied key orders (`{dataset_id: [keys...]}`) on top
+    /// of the built-in tables, so datasets not covered by `overrides` still
+    /// fall back to [`default_key_orders`] (or `"default"`). Datasets named
+    /// in `overrides` take priority, including `"default"` itself, which
+    /// callers can override to change the fallback order for *any* dataset
+    /// not otherwise named.
+    pub fn with_key_orders(mut self, overrides: KeyOrders) -> Catalogue {
+        self.key_orders.extend(overrides);
+        self
+    }
+
+    /// Replace the catalogue's key orders outright, with no built-in
+    /// fallback merged in. Use [`Catalogue::with_key_orders`] instead if you
+    /// only want to override specific datasets.
+    pub fn with_key_orders_only(mut self, key_orders: KeyOrders) -> Catalogue {
+        self.key_orders = key_orders;
+        self
+    }
+
+    /// Attach human-readable dimension/value descriptions —
+    /// `{dim: {description, values: {value: {name, description}}}}` — used
+    /// to enrich STAC/OGC titles and [`Catalogue::describe`]. This is the
+    /// `language` field of Omnicat's `/ai-catalogue/config`, but any map of
+    /// the same shape works, e.g. a hand-written translation for a
+    /// standalone catalogue with no Omnicat server behind it.
+    pub fn with_language(mut self, language: HashMap<String, JsonValue>) -> Catalogue {
+        self.language = language;
+        self
+    }
+
     /// `{MARS key: [available values]}` after applying `selection` — i.e.
     /// "what remains possible on every axis given what's already picked".
     /// Pass an empty selection to get every axis in the whole catalogue.
@@ -540,7 +642,8 @@ impl Catalogue {
     /// Polytope/data-access URL attached (`None` if not configured). Data
     /// without a location label is omitted.
     pub fn locations_for(&self, selection: &Selection) -> Result<Vec<LocationRequests>, String> {
-        let found = mars_requests_by_location(&self.qube, selection, &self.key_orders, &self.dataset_id)?;
+        let found =
+            mars_requests_by_location(&self.qube, selection, &self.key_orders, &self.dataset_id)?;
         Ok(found
             .into_iter()
             .map(|(name, requests)| {
@@ -567,9 +670,7 @@ impl Catalogue {
         let axes = self.axes(&Selection::new()).unwrap_or_default();
         let order = key_order_for(&self.key_orders, &self.dataset_id, &Selection::new());
         let mut keys: Vec<&String> = axes.keys().collect();
-        keys.sort_by_key(|k| {
-            order.iter().position(|o| o == *k).unwrap_or(usize::MAX)
-        });
+        keys.sort_by_key(|k| order.iter().position(|o| o == *k).unwrap_or(usize::MAX));
         for key in keys {
             let values = &axes[key];
             let desc = self
@@ -580,7 +681,11 @@ impl Catalogue {
                 .map(|s| format!(" — {s}"))
                 .unwrap_or_default();
             let preview: Vec<&String> = values.iter().take(6).collect();
-            let more = if values.len() > 6 { format!(", … (+{})", values.len() - 6) } else { String::new() };
+            let more = if values.len() > 6 {
+                format!(", … (+{})", values.len() - 6)
+            } else {
+                String::new()
+            };
             out.push_str(&format!(
                 "    {key} ({} value{}){desc}: {}{more}\n",
                 values.len(),
@@ -597,78 +702,14 @@ impl Catalogue {
 // ---------------------------------------------------------------------------
 
 #[cfg(feature = "catalogue-support")]
-mod fetch {
-    use super::*;
-
-    impl Catalogue {
-        /// Build a [`Catalogue`] by reading it from a running Omnicat
-        /// server's `/ai-catalogue` API:
-        ///
-        /// - `GET {catalogue_url}/ai-catalogue/config` for serving locations,
-        ///   `language`, and the dataset's `presentation.order`.
-        /// - `GET {catalogue_url}/ai-catalogue/dataset/{dataset_id}/qube` for
-        ///   the dataset's full hierarchical structure (arena JSON).
-        ///
-        /// Requires the `catalogue-support` feature (pulls in `reqwest`).
-        pub fn from_catalogue(catalogue_url: &str, dataset_id: &str) -> Result<Catalogue, String> {
-            use std::time::Duration;
-            let client = reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(60))
-                .build()
-                .map_err(|e| format!("failed to build HTTP client: {e}"))?;
-
-            let base = catalogue_url.trim_end_matches('/');
-
-            let config: JsonValue = client
-                .get(format!("{base}/ai-catalogue/config"))
-                .send()
-                .and_then(|r| r.error_for_status())
-                .map_err(|e| format!("GET /ai-catalogue/config failed: {e}"))?
-                .json()
-                .map_err(|e| format!("invalid JSON from /ai-catalogue/config: {e}"))?;
-
-            let arena: JsonValue = client
-                .get(format!("{base}/ai-catalogue/dataset/{dataset_id}/qube"))
-                .send()
-                .and_then(|r| r.error_for_status())
-                .map_err(|e| format!("GET /ai-catalogue/dataset/{dataset_id}/qube failed: {e}"))?
-                .json()
-                .map_err(|e| format!("invalid JSON from dataset qube endpoint: {e}"))?;
-
-            let qube = Qube::from_arena_json(arena)?;
-
-            let mut key_orders = default_key_orders();
-            if let Some(order) = config
-                .pointer(&format!("/presentation/datasets/{dataset_id}/order"))
-                .and_then(|v| v.as_array())
-            {
-                let keys: Vec<String> = order
-                    .iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect();
-                if !keys.is_empty() {
-                    key_orders.insert(dataset_id.to_string(), keys);
-                }
-            }
-
-            let language: HashMap<String, JsonValue> = config
-                .get("language")
-                .and_then(|v| v.as_object())
-                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-                .unwrap_or_default();
-
-            let locations: BTreeMap<String, String> = config
-                .get("locations")
-                .and_then(|v| v.as_object())
-                .map(|m| {
-                    m.iter()
-                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            Ok(Catalogue { qube, dataset_id: dataset_id.to_string(), key_orders, language, locations })
-        }
+impl Catalogue {
+    /// Build a [`Catalogue`] by reading it from a running Omnicat server's
+    /// `/ai-catalogue` API. See
+    /// [`crate::adapters::catalogue_fetcher`] for the request/response
+    /// details. Requires the `catalogue-support` feature (pulls in
+    /// `reqwest`).
+    pub fn from_catalogue(catalogue_url: &str, dataset_id: &str) -> Result<Catalogue, String> {
+        crate::adapters::catalogue_fetcher::fetch(catalogue_url, dataset_id)
     }
 }
 
@@ -681,7 +722,10 @@ mod tests {
     }
 
     fn sel(pairs: &[(&str, &str)]) -> Selection {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.split('/').map(String::from).collect())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.split('/').map(String::from).collect()))
+            .collect()
     }
 
     /// stream=oper: param=1/2 x step=0/1/2 at lumi
@@ -704,8 +748,7 @@ mod tests {
     }
 
     fn strs(reqs: &[MarsRequest]) -> Vec<String> {
-        let mut v: Vec<String> =
-            reqs.iter().map(|r| serde_json::to_string(r).unwrap()).collect();
+        let mut v: Vec<String> = reqs.iter().map(|r| serde_json::to_string(r).unwrap()).collect();
         v.sort();
         v
     }

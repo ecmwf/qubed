@@ -19,7 +19,9 @@ use serde_json::{Value as JsonValue, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::catalogue::{KeyOrders, Selection as Request, coords_to_sorted_values, key_order_for, request_to_selection};
+use crate::catalogue::{
+    KeyOrders, Selection as Request, coords_to_sorted_values, key_order_for, request_to_selection,
+};
 
 /// Dataset/value language metadata, as served by `/ai-catalogue/config`
 /// (`language` field) — `{dim: {description, values: {value: {name, description}}}}`.
@@ -53,9 +55,9 @@ fn detect_datetime(key: &str, values: &[String]) -> bool {
             return (1..=12).contains(&mm) && (1..=31).contains(&dd);
         }
         if s.len() == 10
-            && s.chars().enumerate().all(|(i, c)| {
-                if i == 4 || i == 7 { c == '-' } else { c.is_ascii_digit() }
-            })
+            && s.chars()
+                .enumerate()
+                .all(|(i, c)| if i == 4 || i == 7 { c == '-' } else { c.is_ascii_digit() })
         {
             let mm: u32 = s[5..7].parse().unwrap_or(0);
             let dd: u32 = s[8..10].parse().unwrap_or(0);
@@ -81,7 +83,11 @@ fn axes_to_json(axes: BTreeMap<String, Coordinates>) -> JsonValue {
 /// `(follow_selection_qube, axes)`; `axes` describes every dimension
 /// reachable after applying the request, with `on_frontier` marking the
 /// single next key the user should pick.
-fn follow_query(request: &Request, qube: &mut Qube, key_orders: &KeyOrders) -> (Qube, Vec<AxisInfo>) {
+fn follow_query(
+    request: &Request,
+    qube: &mut Qube,
+    key_orders: &KeyOrders,
+) -> (Qube, Vec<AxisInfo>) {
     let selection_owned = request_to_selection(request);
     let selection: Vec<(&str, Coordinates)> =
         selection_owned.iter().map(|(k, c)| (k.as_str(), c.clone())).collect();
@@ -106,7 +112,11 @@ fn follow_query(request: &Request, qube: &mut Qube, key_orders: &KeyOrders) -> (
     let full_axes_key_set: HashSet<&str> = full_axes.keys().map(|k| k.as_str()).collect();
 
     let available_keys: Vec<String> = if !dataset_key_ordering.is_empty() {
-        dataset_key_ordering.iter().filter(|k| full_axes_key_set.contains(k.as_str())).cloned().collect()
+        dataset_key_ordering
+            .iter()
+            .filter(|k| full_axes_key_set.contains(k.as_str()))
+            .cloned()
+            .collect()
     } else {
         let mut keys: Vec<String> = full_axes_key_set.into_iter().map(|s| s.to_string()).collect();
         keys.sort();
@@ -141,7 +151,8 @@ fn make_link_json(axis: &AxisInfo, request_params: &str, language: &Language) ->
 
     let empty_obj = json!({});
     let lang_entry = language.get(key_name.as_str()).unwrap_or(&empty_obj);
-    let description = lang_entry.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let description =
+        lang_entry.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
 
     let values_from_language: HashMap<String, JsonValue> = lang_entry
         .get("values")
@@ -181,7 +192,8 @@ fn parse_browse_path(path: &str) -> Vec<(String, String)> {
         .split('/')
         .filter_map(|seg| {
             let seg = seg.trim();
-            seg.find('=').map(|pos| (seg[..pos].trim().to_string(), seg[pos + 1..].trim().to_string()))
+            seg.find('=')
+                .map(|pos| (seg[..pos].trim().to_string(), seg[pos + 1..].trim().to_string()))
         })
         .collect()
 }
@@ -262,7 +274,11 @@ fn select_collection(qube: &Qube, collection_id: &str, has_ds: bool) -> Option<Q
 }
 
 fn key_ordering_for(key_orders: &KeyOrders, collection_id: &str) -> Vec<String> {
-    let ordering = key_orders.get(collection_id).or_else(|| key_orders.get("default")).cloned().unwrap_or_default();
+    let ordering = key_orders
+        .get(collection_id)
+        .or_else(|| key_orders.get("default"))
+        .cloned()
+        .unwrap_or_default();
     if collection_id == "default" {
         ordering
     } else {
@@ -353,7 +369,11 @@ fn build_stac_collection_json(collection_id: &str, sub: Qube, language: &Languag
 }
 
 fn datacube_map(dc: &qubed::Datacube) -> HashMap<String, String> {
-    dc.coordinates().iter().filter(|(k, _)| k.as_str() != "root").map(|(k, v)| (k.clone(), v.to_string())).collect()
+    dc.coordinates()
+        .iter()
+        .filter(|(k, _)| k.as_str() != "root")
+        .map(|(k, v)| (k.clone(), v.to_string()))
+        .collect()
 }
 
 fn key_value_language(language: &Language, key: &str) -> JsonValue {
@@ -361,11 +381,23 @@ fn key_value_language(language: &Language, key: &str) -> JsonValue {
 }
 
 fn child_title_for(lang_info: &JsonValue, key: &str, val: &str) -> String {
-    let val_info =
-        lang_info.get("values").and_then(|v| v.as_object()).and_then(|o| o.get(val)).cloned().unwrap_or(json!({}));
-    let val_desc =
-        val_info.get("name").or_else(|| val_info.get("description")).and_then(|v| v.as_str()).unwrap_or("").to_string();
-    if val_desc.is_empty() { format!("{key} = {val}") } else { format!("{key} = {val}  ({val_desc})") }
+    let val_info = lang_info
+        .get("values")
+        .and_then(|v| v.as_object())
+        .and_then(|o| o.get(val))
+        .cloned()
+        .unwrap_or(json!({}));
+    let val_desc = val_info
+        .get("name")
+        .or_else(|| val_info.get("description"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if val_desc.is_empty() {
+        format!("{key} = {val}")
+    } else {
+        format!("{key} = {val}  ({val_desc})")
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -379,22 +411,32 @@ fn child_title_for(lang_info: &JsonValue, key: &str, val: &str) -> String {
 /// string) for direct drop-in use by `WasmCatalogue::axes`.
 pub fn axes_json(qube: &Qube, request: &Request) -> Result<String, String> {
     let selection_owned = request_to_selection(request);
-    let selection: Vec<(&str, Coordinates)> = selection_owned.iter().map(|(k, c)| (k.as_str(), c.clone())).collect();
-    let sub = qube.select(&selection, SelectMode::Default).map_err(|e| format!("select error: {e}"))?;
-    serde_json::to_string(&axes_to_json(sub.all_unique_dim_coords())).map_err(|e| format!("axes JSON serialise error: {e}"))
+    let selection: Vec<(&str, Coordinates)> =
+        selection_owned.iter().map(|(k, c)| (k.as_str(), c.clone())).collect();
+    let sub =
+        qube.select(&selection, SelectMode::Default).map_err(|e| format!("select error: {e}"))?;
+    serde_json::to_string(&axes_to_json(sub.all_unique_dim_coords()))
+        .map_err(|e| format!("axes JSON serialise error: {e}"))
 }
 
 /// STAC-API "item-search"-style traversal: one key at a time, same shape as
 /// the legacy `/stac` endpoint (`Catalog` node with child links + final
 /// items once every key is selected).
-pub fn stac_json(qube: &mut Qube, request: &Request, language: &Language, key_orders: &KeyOrders) -> Result<String, String> {
+pub fn stac_json(
+    qube: &mut Qube,
+    request: &Request,
+    language: &Language,
+    key_orders: &KeyOrders,
+) -> Result<String, String> {
     let (q, axes) = follow_query(request, qube, key_orders);
 
     let end_of_traversal = !axes.iter().any(|a| a.on_frontier);
 
-    let (final_object, final_objects_by_location): (Vec<JsonValue>, JsonValue) = if end_of_traversal {
+    let (final_object, final_objects_by_location): (Vec<JsonValue>, JsonValue) = if end_of_traversal
+    {
         let selection_owned = request_to_selection(request);
-        let selection: Vec<(&str, Coordinates)> = selection_owned.iter().map(|(k, c)| (k.as_str(), c.clone())).collect();
+        let selection: Vec<(&str, Coordinates)> =
+            selection_owned.iter().map(|(k, c)| (k.as_str(), c.clone())).collect();
         let full_qube = q.select(&selection, SelectMode::Default).unwrap_or_else(|_| Qube::new());
 
         let paths = full_qube.leaf_node_ids_paths();
@@ -421,7 +463,8 @@ pub fn stac_json(qube: &mut Qube, request: &Request, language: &Language, key_or
 
             let leaf_id = *path.last().unwrap_or(&full_qube.root());
             let resolved = full_qube.resolve_all_metadata(leaf_id, &coord_map);
-            let location_values: Vec<String> = resolved.get("location").map(|v| v.as_string_vec()).unwrap_or_default();
+            let location_values: Vec<String> =
+                resolved.get("location").map(|v| v.as_string_vec()).unwrap_or_default();
 
             if location_values.is_empty() {
                 flat.push(json!(base_obj));
@@ -444,23 +487,31 @@ pub fn stac_json(qube: &mut Qube, request: &Request, language: &Language, key_or
     };
 
     let request_params = request_to_query_string(request);
-    let links: Vec<JsonValue> = axes.iter().map(|axis| make_link_json(axis, &request_params, language)).collect();
+    let links: Vec<JsonValue> =
+        axes.iter().map(|axis| make_link_json(axis, &request_params, language)).collect();
 
-    let all_keys: HashSet<&str> = axes.iter().map(|a| a.key.as_str()).chain(request.keys().map(|k| k.as_str())).collect();
+    let all_keys: HashSet<&str> =
+        axes.iter().map(|a| a.key.as_str()).chain(request.keys().map(|k| k.as_str())).collect();
 
     let mut descriptions = serde_json::Map::new();
     for key in all_keys {
         let vals = request.get(key).cloned().unwrap_or_default();
         let lang = language.get(key);
-        let description = lang.and_then(|l| l.get("description")).and_then(|d| d.as_str()).unwrap_or("").to_string();
-        let value_descriptions = lang.and_then(|l| l.get("values")).cloned().unwrap_or_else(|| json!({}));
+        let description = lang
+            .and_then(|l| l.get("description"))
+            .and_then(|d| d.as_str())
+            .unwrap_or("")
+            .to_string();
+        let value_descriptions =
+            lang.and_then(|l| l.get("values")).cloned().unwrap_or_else(|| json!({}));
         descriptions.insert(
             key.to_string(),
             json!({"key": key, "values": vals, "description": description, "value_descriptions": value_descriptions}),
         );
     }
 
-    let id = if request.is_empty() { "root".to_string() } else { format!("/stac?{request_params}") };
+    let id =
+        if request.is_empty() { "root".to_string() } else { format!("/stac?{request_params}") };
 
     let seen_keys_for_resp: HashSet<&str> = request.keys().map(|k| k.as_str()).collect();
     let available_keys_resp: Vec<&String> =
@@ -505,7 +556,11 @@ pub fn stac_collections_json(qube: &mut Qube, language: &Language) -> Result<Str
 }
 
 /// `GET /stac/v1/collections/{cid}` — a single collection's metadata.
-pub fn stac_collection_json(qube: &mut Qube, collection_id: &str, language: &Language) -> Result<String, String> {
+pub fn stac_collection_json(
+    qube: &mut Qube,
+    collection_id: &str,
+    language: &Language,
+) -> Result<String, String> {
     let has_ds = has_datasets(qube);
     let sub = select_collection(qube, collection_id, has_ds)
         .ok_or_else(|| format!("Collection '{collection_id}' not found"))?;
@@ -524,8 +579,8 @@ pub fn stac_catalog_node_json(
     key_orders: &KeyOrders,
 ) -> Result<String, String> {
     let has_ds = has_datasets(qube);
-    let mut sub =
-        select_collection(qube, collection_id, has_ds).ok_or_else(|| format!("Collection '{collection_id}' not found"))?;
+    let mut sub = select_collection(qube, collection_id, has_ds)
+        .ok_or_else(|| format!("Collection '{collection_id}' not found"))?;
 
     let path_pairs = parse_browse_path(path);
     for (k, v) in &path_pairs {
@@ -541,7 +596,8 @@ pub fn stac_catalog_node_json(
     let prefix = "/stac/v1";
     let coll_root = format!("{prefix}/collections/{collection_id}/catalog");
     let path_str = browse_path_str(&path_pairs);
-    let self_href = if path_str.is_empty() { coll_root.clone() } else { format!("{coll_root}/{path_str}") };
+    let self_href =
+        if path_str.is_empty() { coll_root.clone() } else { format!("{coll_root}/{path_str}") };
     let parent_href = if path_pairs.is_empty() {
         format!("{prefix}/collections/{collection_id}")
     } else {
@@ -549,7 +605,8 @@ pub fn stac_catalog_node_json(
         if parent_str.is_empty() { coll_root.clone() } else { format!("{coll_root}/{parent_str}") }
     };
     let last = path_pairs.last();
-    let title = last.map(|(k, v)| format!("{k} = {v}")).unwrap_or_else(|| collection_id.to_string());
+    let title =
+        last.map(|(k, v)| format!("{k} = {v}")).unwrap_or_else(|| collection_id.to_string());
 
     let base_links = json!([
         {"rel": "self", "type": "application/json", "href": self_href},
@@ -558,7 +615,11 @@ pub fn stac_catalog_node_json(
         {"rel": "collection", "type": "application/json", "href": format!("{prefix}/collections/{collection_id}")},
     ]);
 
-    let node_id = if path_str.is_empty() { collection_id.to_string() } else { format!("{collection_id}/{path_str}") };
+    let node_id = if path_str.is_empty() {
+        collection_id.to_string()
+    } else {
+        format!("{collection_id}/{path_str}")
+    };
 
     let resp = if let Some(nk) = nk {
         let mut values = dim_values_sorted(&available, &nk);
@@ -567,7 +628,11 @@ pub fn stac_catalog_node_json(
         let child_links: Vec<JsonValue> = values
             .iter()
             .map(|val| {
-                let child_path = if path_str.is_empty() { format!("{nk}={val}") } else { format!("{path_str}/{nk}={val}") };
+                let child_path = if path_str.is_empty() {
+                    format!("{nk}={val}")
+                } else {
+                    format!("{path_str}/{nk}={val}")
+                };
                 let child_title = child_title_for(&lang_info, &nk, val);
                 json!({
                     "rel": "child", "type": "application/json",
@@ -576,7 +641,13 @@ pub fn stac_catalog_node_json(
                 })
             })
             .collect();
-        let all_links: Vec<JsonValue> = base_links.as_array().cloned().unwrap_or_default().into_iter().chain(child_links).collect();
+        let all_links: Vec<JsonValue> = base_links
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .chain(child_links)
+            .collect();
         json!({
             "type": "Catalog", "id": node_id, "stac_version": "1.0.0", "title": title,
             "description": format!("Select a value for '{nk}'"), "next_key": nk, "links": all_links,
@@ -597,7 +668,13 @@ pub fn stac_catalog_node_json(
                 json!({"rel": "item", "type": "application/geo+json", "href": href, "title": title, "stac:properties": props})
             })
             .collect();
-        let all_links: Vec<JsonValue> = base_links.as_array().cloned().unwrap_or_default().into_iter().chain(item_links).collect();
+        let all_links: Vec<JsonValue> = base_links
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .chain(item_links)
+            .collect();
         json!({
             "type": "Catalog", "id": node_id, "stac_version": "1.0.0", "title": title,
             "description": format!("{} item(s)", dcs.len()), "links": all_links,
@@ -655,7 +732,8 @@ pub fn ogc_browse_node_json(
     key_orders: &KeyOrders,
 ) -> Result<String, String> {
     let has_ds = has_datasets(qube);
-    let mut sub = select_collection(qube, catalog_id, has_ds).ok_or_else(|| format!("Catalog '{catalog_id}' not found"))?;
+    let mut sub = select_collection(qube, catalog_id, has_ds)
+        .ok_or_else(|| format!("Catalog '{catalog_id}' not found"))?;
 
     let path_pairs = parse_browse_path(path);
     for (k, v) in &path_pairs {
@@ -671,7 +749,8 @@ pub fn ogc_browse_node_json(
     let prefix = "/ogc/v1";
     let cat_root = format!("{prefix}/collections/{catalog_id}/browse");
     let path_str = browse_path_str(&path_pairs);
-    let self_href = if path_str.is_empty() { cat_root.clone() } else { format!("{cat_root}/{path_str}") };
+    let self_href =
+        if path_str.is_empty() { cat_root.clone() } else { format!("{cat_root}/{path_str}") };
     let parent_href = if path_pairs.is_empty() {
         format!("{prefix}/collections/{catalog_id}")
     } else {
@@ -688,7 +767,11 @@ pub fn ogc_browse_node_json(
         {"rel": "collection", "type": "application/json", "href": format!("{prefix}/collections/{catalog_id}")},
     ]);
 
-    let node_id = if path_str.is_empty() { catalog_id.to_string() } else { format!("{catalog_id}/{path_str}") };
+    let node_id = if path_str.is_empty() {
+        catalog_id.to_string()
+    } else {
+        format!("{catalog_id}/{path_str}")
+    };
 
     let resp = if let Some(nk) = nk {
         let mut values = dim_values_sorted(&available, &nk);
@@ -697,7 +780,11 @@ pub fn ogc_browse_node_json(
         let child_links: Vec<JsonValue> = values
             .iter()
             .map(|val| {
-                let child_path = if path_str.is_empty() { format!("{nk}={val}") } else { format!("{path_str}/{nk}={val}") };
+                let child_path = if path_str.is_empty() {
+                    format!("{nk}={val}")
+                } else {
+                    format!("{path_str}/{nk}={val}")
+                };
                 let child_title = child_title_for(&lang_info, &nk, val);
                 json!({
                     "rel": "child", "type": "application/json",
@@ -706,7 +793,13 @@ pub fn ogc_browse_node_json(
                 })
             })
             .collect();
-        let all_links: Vec<JsonValue> = base_links.as_array().cloned().unwrap_or_default().into_iter().chain(child_links).collect();
+        let all_links: Vec<JsonValue> = base_links
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .chain(child_links)
+            .collect();
         json!({
             "type": "BrowseNode", "id": node_id, "title": title,
             "description": format!("Select a value for '{nk}'"), "next_key": nk, "links": all_links,
@@ -727,7 +820,13 @@ pub fn ogc_browse_node_json(
                 json!({"rel": "item", "type": "application/geo+json", "href": href, "title": title, "ogc:properties": props})
             })
             .collect();
-        let all_links: Vec<JsonValue> = base_links.as_array().cloned().unwrap_or_default().into_iter().chain(item_links).collect();
+        let all_links: Vec<JsonValue> = base_links
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .chain(item_links)
+            .collect();
         json!({
             "type": "BrowseNode", "id": node_id, "title": title,
             "description": format!("{} record(s)", dcs.len()), "links": all_links,
@@ -773,7 +872,8 @@ mod tests {
     #[test]
     fn stac_json_root_has_stream_link() {
         let mut q = sample();
-        let out = stac_json(&mut q, &Request::new(), &Language::new(), &default_key_orders()).unwrap();
+        let out =
+            stac_json(&mut q, &Request::new(), &Language::new(), &default_key_orders()).unwrap();
         assert!(out.contains("\"stream\""));
     }
 }

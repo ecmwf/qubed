@@ -45,7 +45,11 @@ fn scalar_coordinates(values: &[Value]) -> Result<Coordinates, String> {
                 }
             }
             Value::Bool(b) => coords.append(b.to_string()),
-            other => return Err(format!("coordinate values must be scalar strings/numbers, got {other}")),
+            other => {
+                return Err(format!(
+                    "coordinate values must be scalar strings/numbers, got {other}"
+                ));
+            }
         }
     }
     Ok(coords)
@@ -80,8 +84,9 @@ pub fn from_dense_cubes(cubes: &[Value], preferred_order: &[String]) -> Result<Q
         let dims = order_dims(obj.keys().cloned(), preferred_order);
         let mut datacube = Datacube::new();
         for dim in &dims {
-            let values =
-                obj[dim].as_array().ok_or_else(|| format!("dimension '{dim}' must be a JSON array"))?;
+            let values = obj[dim]
+                .as_array()
+                .ok_or_else(|| format!("dimension '{dim}' must be a JSON array"))?;
             if values.is_empty() {
                 continue;
             }
@@ -111,7 +116,10 @@ pub fn from_dense_cubes(cubes: &[Value], preferred_order: &[String]) -> Result<Q
 /// two records only end up sharing a branch if `compress` finds their
 /// *entire downstream subtrees* identical, so availability gaps (e.g. one
 /// parameter missing a level the others have) are preserved exactly.
-pub fn from_availability_records(records: &[Value], preferred_order: &[String]) -> Result<Qube, String> {
+pub fn from_availability_records(
+    records: &[Value],
+    preferred_order: &[String],
+) -> Result<Qube, String> {
     let mut qube = Qube::new();
     let mut any = false;
     for record in records {
@@ -145,7 +153,8 @@ mod tests {
             json!({"class": ["od"], "expver": ["0001", "0002"], "param": [1, 2]}),
             json!({"class": ["rd"], "expver": ["0003"], "param": [3, 4]}),
         ];
-        let order: Vec<String> = ["class", "expver", "param"].iter().map(|s| s.to_string()).collect();
+        let order: Vec<String> =
+            ["class", "expver", "param"].iter().map(|s| s.to_string()).collect();
         let mut q = from_dense_cubes(&cubes, &order).unwrap();
         let dcs = q.to_datacubes();
         assert_eq!(dcs.len(), 2);
@@ -164,11 +173,17 @@ mod tests {
         let q = from_availability_records(&records, &order).unwrap();
         // param=2/level=20 must NOT exist, even though it would under a
         // naive "union of values per key" grouping.
-        let sel = vec![("param", Coordinates::from_string("2")), ("level", Coordinates::from_string("20"))];
+        let sel = vec![
+            ("param", Coordinates::from_string("2")),
+            ("level", Coordinates::from_string("20")),
+        ];
         let matched = q.select(&sel, qubed::select::SelectMode::Prune).unwrap();
         assert!(matched.is_empty(), "param=2/level=20 should not exist");
 
-        let sel2 = vec![("param", Coordinates::from_string("1")), ("level", Coordinates::from_string("20"))];
+        let sel2 = vec![
+            ("param", Coordinates::from_string("1")),
+            ("level", Coordinates::from_string("20")),
+        ];
         let matched2 = q.select(&sel2, qubed::select::SelectMode::Prune).unwrap();
         assert!(!matched2.is_empty(), "param=1/level=20 should exist");
     }
@@ -191,7 +206,10 @@ mod tests {
         let b = from_dense_cubes(&reversed, &order).unwrap();
         assert_eq!(a, b, "same cubes in a different order must build an identical Qube");
 
-        let records = vec![json!({"dataset": "x", "step": 0, "param": "2t"}), json!({"dataset": "x", "step": 3, "param": "tp"})];
+        let records = vec![
+            json!({"dataset": "x", "step": 0, "param": "2t"}),
+            json!({"dataset": "x", "step": 3, "param": "tp"}),
+        ];
         let reversed: Vec<Value> = records.iter().rev().cloned().collect();
         let order = vec!["dataset".to_string(), "step".to_string(), "param".to_string()];
         let a = from_availability_records(&records, &order).unwrap();

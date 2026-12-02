@@ -13,6 +13,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyModule};
 use pyo3::wrap_pyfunction;
 use serde_json::Value as JsonValue;
+use std::collections::HashMap;
 
 /// Convert a `Qube` into a Python `qubed.Qube` object by delegating to
 /// `qubed.Qube.from_arena_json()` at runtime.
@@ -239,6 +240,44 @@ impl PyCatalogue {
             .as_object()
             .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default();
+        Ok(())
+    }
+
+    /// Override the canonical key presentation order for one or more
+    /// datasets (the order MARS keys are compressed/displayed in by
+    /// `mars_requests`/`locations`/`describe`). `key_orders_json` is
+    /// `{dataset_id: [key, ...]}`; e.g. `{"my-dataset": ["class", "date",
+    /// "param"]}`. Datasets not named here keep using the built-in tables
+    /// (or `"default"`, if also overridden here, for any dataset not
+    /// otherwise named). Pass `replace=True` to discard the built-in tables
+    /// entirely instead of merging on top of them.
+    #[pyo3(signature = (key_orders_json, replace=false))]
+    pub fn set_key_orders(&mut self, key_orders_json: &str, replace: bool) -> PyResult<()> {
+        let v: JsonValue = serde_json::from_str(key_orders_json)
+            .map_err(|e| PyValueError::new_err(format!("invalid key orders JSON: {e}")))?;
+        let parsed: HashMap<String, Vec<String>> = v
+            .as_object()
+            .ok_or_else(|| PyValueError::new_err("key orders JSON must be an object"))?
+            .iter()
+            .map(|(k, v)| {
+                let keys = v
+                    .as_array()
+                    .ok_or_else(|| PyValueError::new_err(format!("key order for '{k}' must be an array")))?
+                    .iter()
+                    .map(|k| {
+                        k.as_str()
+                            .map(String::from)
+                            .ok_or_else(|| PyValueError::new_err("key order entries must be strings"))
+                    })
+                    .collect::<PyResult<Vec<String>>>()?;
+                Ok((k.clone(), keys))
+            })
+            .collect::<PyResult<_>>()?;
+        if replace {
+            self.inner.key_orders = parsed;
+        } else {
+            self.inner.key_orders.extend(parsed);
+        }
         Ok(())
     }
 
