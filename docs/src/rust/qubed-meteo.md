@@ -1,6 +1,22 @@
-# qubed-meteo — Adapters
+# qubed-meteo
 
-The `qubed-meteo` crate provides domain-specific adapters for ingesting meteorological metadata into Qubes and exporting them to external formats.
+The `qubed-meteo` crate is split into two layers:
+
+- **`qubed_meteo::adapters`** — serde only: each adapter turns one specific
+  external source format (a MARS list, an FDB listing, an ECMWF open-data
+  HTTP catalogue, DSS constraints JSON, ...) into a `Qube`, or encodes a
+  `Qube` back into it. Adapters are intentionally "dumb" about anything
+  beyond their own format, so they're easy to drop into a standalone
+  ingestion/scanning script.
+- **The crate root** (`qubed_meteo::catalogue`, `qubed_meteo::stac`,
+  `qubed_meteo::build`) — a generic library of functions that work on *any*
+  meteorological Qube once it exists, regardless of which adapter built it:
+  discovery/MARS-request compression (`catalogue`), STAC/OGC views (`stac`),
+  and building a Qube directly from JSON records without going through a
+  named source format (`build`).
+
+This page documents the adapters; see the crate's rustdoc for `catalogue`,
+`stac`, and `build`.
 
 **Cargo.toml:**
 ```toml
@@ -102,7 +118,7 @@ println!("{}", qube.to_ascii());
 
 ## ToDssConstraints — DSS Constraints Exporter
 
-**Trait:** `qubed_meteo::adapters::to_constraints::ToDssConstraints`
+**Trait:** `qubed_meteo::adapters::dss_constraints::ToDssConstraints`
 
 ```rust
 fn to_dss_constraints(&self) -> serde_json::Value
@@ -134,7 +150,7 @@ Converts a Qube into a JSON array of constraint objects, one per leaf-path datac
 
 ```rust
 use qubed::Qube;
-use qubed_meteo::adapters::to_constraints::ToDssConstraints;
+use qubed_meteo::adapters::dss_constraints::ToDssConstraints;
 
 let q = Qube::from_ascii(r#"root
 ├── class=od, expver=0001/0002, param=1/2

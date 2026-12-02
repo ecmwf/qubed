@@ -1,13 +1,13 @@
 use ::qubed::Qube;
-use ::qubed_meteo::adapters::catalogue::{Catalogue, MarsRequest, Selection};
-use ::qubed_meteo::adapters::from_records;
+use ::qubed_meteo::catalogue::{Catalogue, MarsRequest, Selection};
+use ::qubed_meteo::build;
 #[cfg(feature = "rsfdb-support")]
 use ::qubed_meteo::adapters::fdb::FromFDBList;
 use ::qubed_meteo::adapters::mars_list::FromMARSList;
 use ::qubed_meteo::adapters::opendata::FromOpenData;
-use ::qubed_meteo::adapters::stac;
-use ::qubed_meteo::adapters::to_constraints::ToDssConstraints;
-use ::qubed_meteo::adapters::from_constraints::FromDssConstraints;
+use ::qubed_meteo::stac;
+use ::qubed_meteo::adapters::dss_constraints::ToDssConstraints;
+use ::qubed_meteo::adapters::dss_constraints::FromDssConstraints;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyModule};
@@ -365,7 +365,7 @@ pub fn from_dss_constraints_py(py: Python<'_>, text: &str) -> PyResult<Py<PyAny>
 pub fn from_dense_cubes_py(py: Python<'_>, cubes_json: &str, preferred_order: Vec<String>) -> PyResult<Py<PyAny>> {
     let cubes: Vec<serde_json::Value> =
         serde_json::from_str(cubes_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let qube = from_records::from_dense_cubes(&cubes, &preferred_order).map_err(PyValueError::new_err)?;
+    let qube = build::from_dense_cubes(&cubes, &preferred_order).map_err(PyValueError::new_err)?;
     qube_to_py(py, qube)
 }
 
@@ -385,6 +385,6 @@ pub fn from_availability_records_py(
     let records: Vec<serde_json::Value> =
         serde_json::from_str(records_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
     let qube =
-        from_records::from_availability_records(&records, &preferred_order).map_err(PyValueError::new_err)?;
+        build::from_availability_records(&records, &preferred_order).map_err(PyValueError::new_err)?;
     qube_to_py(py, qube)
 }

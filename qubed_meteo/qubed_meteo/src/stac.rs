@@ -19,7 +19,7 @@ use serde_json::{Value as JsonValue, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::catalogue::{KeyOrders, Selection as Request, coords_to_sorted_values, key_order_for, request_to_selection};
+use crate::catalogue::{KeyOrders, Selection as Request, coords_to_sorted_values, key_order_for, request_to_selection};
 
 /// Dataset/value language metadata, as served by `/ai-catalogue/config`
 /// (`language` field) — `{dim: {description, values: {value: {name, description}}}}`.
@@ -375,7 +375,7 @@ fn child_title_for(lang_info: &JsonValue, key: &str, val: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// Axis option pool reachable after applying `request` — same computation
-/// [`crate::adapters::catalogue::axes`] runs, kept here (returning a JSON
+/// [`crate::catalogue::axes`] runs, kept here (returning a JSON
 /// string) for direct drop-in use by `WasmCatalogue::axes`.
 pub fn axes_json(qube: &Qube, request: &Request) -> Result<String, String> {
     let selection_owned = request_to_selection(request);
@@ -740,7 +740,7 @@ pub fn ogc_browse_node_json(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::catalogue::default_key_orders;
+    use crate::catalogue::default_key_orders;
 
     fn qube(arena: serde_json::Value) -> Qube {
         Qube::from_arena_json(arena).unwrap()

@@ -100,7 +100,7 @@ fn selection_to_coords(selection: &Selection) -> Vec<(String, Coordinates)> {
 }
 
 /// [`selection_to_coords`], named to match the selection/`Request` naming
-/// used elsewhere (e.g. by [`crate::adapters::stac`]).
+/// used elsewhere (e.g. by [`crate::stac`]).
 pub fn request_to_selection(request: &Selection) -> Vec<(String, Coordinates)> {
     selection_to_coords(request)
 }
