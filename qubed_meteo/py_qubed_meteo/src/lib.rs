@@ -5,12 +5,14 @@ use ::qubed_meteo::adapters::from_records;
 use ::qubed_meteo::adapters::fdb::FromFDBList;
 use ::qubed_meteo::adapters::mars_list::FromMARSList;
 use ::qubed_meteo::adapters::opendata::FromOpenData;
+use ::qubed_meteo::adapters::stac;
 use ::qubed_meteo::adapters::to_constraints::ToDssConstraints;
 use ::qubed_meteo::adapters::from_constraints::FromDssConstraints;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyModule};
 use pyo3::wrap_pyfunction;
+use serde_json::Value as JsonValue;
 
 /// Convert a `Qube` into a Python `qubed.Qube` object by delegating to
 /// `qubed.Qube.from_arena_json()` at runtime.
@@ -124,6 +126,21 @@ impl PyCatalogue {
         Ok(PyCatalogue { inner: Catalogue::new(qube, dataset_id) })
     }
 
+    /// Wrap an existing qube given as arena-JSON (e.g. `qubed.Qube.to_arena_json()`,
+    /// or Omnicat's cached dataset qube), with the built-in key-ordering
+    /// tables and no location/language metadata. `dataset_id` defaults to
+    /// `"default"` when not known up front; set [`PyCatalogue::set_language`]
+    /// afterwards if needed.
+    #[staticmethod]
+    #[pyo3(signature = (arena_json, dataset_id="default"))]
+    pub fn from_arena_json(arena_json: &str, dataset_id: &str) -> PyResult<Self> {
+        let v: serde_json::Value = serde_json::from_str(arena_json)
+            .map_err(|e| PyValueError::new_err(format!("invalid arena JSON: {e}")))?;
+        let qube = Qube::from_arena_json(v)
+            .map_err(|e| PyValueError::new_err(format!("qube load error: {e}")))?;
+        Ok(PyCatalogue { inner: Catalogue::new(qube, dataset_id) })
+    }
+
     /// Read a `Catalogue` directly from a running Omnicat server's
     /// `/ai-catalogue` API: fetches `/ai-catalogue/config` (for locations,
     /// language, and presentation order) and
@@ -209,6 +226,82 @@ impl PyCatalogue {
     #[getter]
     pub fn qube(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         qube_to_py(py, self.inner.qube.clone())
+    }
+
+    /// Attach dataset/value language metadata (the `language` field of
+    /// `/ai-catalogue/config`), used to enrich STAC/OGC descriptions and
+    /// titles. Optional — standards endpoints work without it. `language_json`
+    /// is `{dim: {description, values: {value: {name, description}}}}`.
+    pub fn set_language(&mut self, language_json: &str) -> PyResult<()> {
+        let v: JsonValue = serde_json::from_str(language_json)
+            .map_err(|e| PyValueError::new_err(format!("invalid language JSON: {e}")))?;
+        self.inner.language = v
+            .as_object()
+            .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default();
+        Ok(())
+    }
+
+    /// JSON axis option pool reachable after applying a JSON selection — the
+    /// same computation the Explorer UI runs client-side via WASM.
+    pub fn axes_json(&self, selection_json: &str) -> PyResult<String> {
+        let req = qubed_meteo::parse_request(selection_json).map_err(PyValueError::new_err)?;
+        stac::axes_json(&self.inner.qube, &req).map_err(PyValueError::new_err)
+    }
+
+    /// STAC-API traversal node (same shape as the legacy `/stac` endpoint):
+    /// one key at a time, ending in STAC items once the selection is complete.
+    pub fn stac(&mut self, selection_json: &str) -> PyResult<String> {
+        let req = qubed_meteo::parse_request(selection_json).map_err(PyValueError::new_err)?;
+        stac::stac_json(&mut self.inner.qube, &req, &self.inner.language, &self.inner.key_orders)
+            .map_err(PyValueError::new_err)
+    }
+
+    /// `GET /stac/v1/collections` — all STAC collections (one per dataset).
+    pub fn stac_collections(&mut self) -> PyResult<String> {
+        stac::stac_collections_json(&mut self.inner.qube, &self.inner.language).map_err(PyValueError::new_err)
+    }
+
+    /// `GET /stac/v1/collections/{cid}` — a single STAC collection.
+    pub fn stac_collection(&mut self, collection_id: &str) -> PyResult<String> {
+        stac::stac_collection_json(&mut self.inner.qube, collection_id, &self.inner.language)
+            .map_err(PyValueError::new_err)
+    }
+
+    /// `GET /stac/v1/collections/{cid}/catalog/{path}` — one level of the
+    /// STAC metadata-key hierarchy (`path` is `"class=od/stream=oper"`-style,
+    /// empty for the root node).
+    pub fn stac_catalog_node(&mut self, collection_id: &str, path: &str) -> PyResult<String> {
+        stac::stac_catalog_node_json(
+            &mut self.inner.qube,
+            collection_id,
+            path,
+            &self.inner.language,
+            &self.inner.key_orders,
+        )
+        .map_err(PyValueError::new_err)
+    }
+
+    /// `GET /ogc/v1/collections` — one OGC API - Records collection per dataset.
+    pub fn ogc_collections(&mut self) -> PyResult<String> {
+        stac::ogc_collections_json(&mut self.inner.qube, &self.inner.language).map_err(PyValueError::new_err)
+    }
+
+    /// `GET /ogc/v1/collections/{cid}/browse/{path}` — one level of the OGC
+    /// Records metadata-key hierarchy.
+    pub fn ogc_browse_node(&mut self, catalog_id: &str, path: &str) -> PyResult<String> {
+        stac::ogc_browse_node_json(
+            &mut self.inner.qube,
+            catalog_id,
+            path,
+            &self.inner.language,
+            &self.inner.key_orders,
+        )
+        .map_err(PyValueError::new_err)
+    }
+
+    pub fn __len__(&self) -> usize {
+        self.inner.qube.datacube_count() as usize
     }
 
     pub fn __repr__(&self) -> String {
