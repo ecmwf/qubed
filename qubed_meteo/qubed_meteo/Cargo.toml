@@ -18,6 +18,8 @@ reqwest = { version = "0.12", features = ["blocking", "rustls-tls"], default-fea
 fdb = {git= "https://github.com/ecmwf/fdb.git", package = "ecmwf-fdb", optional = true}
 eckit = {version="2.5.0", optional = true}
 metkit = {version="1.22.0", optional = true}
+chrono = { version = "0.4", optional = true }
+clap = { version = "4", features = ["derive"], optional = true }
 
 [features]
 default = []
@@ -32,6 +34,9 @@ rsfdb-support = []
 fdb-support = ["dep:fdb", "dep:eckit", "dep:metkit"]
 # Enable ECMWF open-data HTTP crawling support.
 opendata-support = ["reqwest"]
+# Enable the standalone `fdb_compact_scan` CLI binary (no catalogue-store
+# dependency: scans an FDB and writes a Qube JSON file to a local path).
+compact-scanner-bin = ["fdb-support", "dep:chrono", "dep:clap"]
 
 [lib]
 path = "src/lib.rs"
@@ -40,4 +45,9 @@ crate-type = ["rlib"]
 [[example]]
 name = "read_from_fdb_list"
 required-features = ["rsfdb-support"]
+
+[[bin]]
+name = "fdb_compact_scan"
+path = "src/bin/fdb_compact_scan.rs"
+required-features = ["compact-scanner-bin"]
 
