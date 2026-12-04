@@ -384,12 +384,24 @@ let by_location = cat.locations_for(&selection).unwrap();
 println!("{}", cat.describe());
 ```
 
-`Catalogue` also [`Deref`]s/[`DerefMut`]s to its inner `Qube`, so any native `qubed::Qube` method — `.select(...)`, `.datacube_count()`, `.to_arena_json()`, etc. — can be called directly on a `Catalogue` value without reaching into `.qube` first:
+### `QubeCatalogueExt` — the same operations directly on a `Qube`
+
+For one-off calls where building a whole `Catalogue` would be overkill — e.g. a single `axes` or `mars_requests` call against a `Qube` you already have key orders for — `QubeCatalogueExt` adds the same discovery operations as methods directly on any `qubed::Qube`:
 
 ```rust
-let cat = Catalogue::new(qube, "my-dataset");
-assert_eq!(cat.datacube_count(), cat.qube.datacube_count()); // same thing
+use qubed_meteo::catalogue::{QubeCatalogueExt, Selection, default_key_orders};
+
+let axes = qube.axes(&Selection::new()).unwrap();
+let requests = qube.mars_requests(&Selection::new(), &default_key_orders(), "default").unwrap();
+let by_location = qube.mars_requests_by_location(&Selection::new(), &default_key_orders(), "default").unwrap();
+let subset = qube.select_by(&Selection::new()).unwrap();
+
+// Or go the other way: turn a bare Qube (e.g. one an adapter just built)
+// straight into a Catalogue, chained with the builder methods below.
+let cat = qube.into_catalogue("my-dataset").with_language(Default::default());
 ```
+
+Unlike `Catalogue`'s inherent methods (which read `key_orders`/`dataset_id` from `self`), these take `key_orders`/`dataset_hint` explicitly, since a bare `Qube` doesn't carry them.
 
 ### Supplying your own key ordering and language
 

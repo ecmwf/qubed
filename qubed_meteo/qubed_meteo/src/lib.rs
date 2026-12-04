@@ -22,7 +22,7 @@ pub mod stac;
 // used to expose, so code that depended on it (now `catalogue_native` /
 // `qubed_wasm`) only needs to repoint its `use` statements at this crate.
 pub use catalogue::{
-    Catalogue, KeyOrders, LocationRequests, MarsRequest, Selection as Request,
+    Catalogue, KeyOrders, LocationRequests, MarsRequest, QubeCatalogueExt, Selection as Request,
     coords_to_sorted_values, default_key_orders as dataset_key_orders, parse_request,
     request_to_selection,
 };

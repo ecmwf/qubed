@@ -567,12 +567,10 @@ fn requests_for_selected(
 /// compressing selections), the human-readable "language" describing its
 /// dimensions and values, and the named serving locations that hold its data.
 ///
-/// `Catalogue` [`Deref`](std::ops::Deref)s to its inner [`Qube`], so any
-/// native `qubed::Qube` method (`.select(...)`, `.datacube_count()`,
-/// `.to_arena_json()`, ...) can be called directly on a `Catalogue` value —
-/// there's no need to reach into `.qube` first. Methods defined here that
-/// share a name with a `Qube` method (there are none today, but keep this in
-/// mind if you add one) would shadow the inherited one.
+/// For one-off calls on a `Qube` you don't want to wrap in a `Catalogue` at
+/// all — e.g. a single `axes`/`mars_requests` call with an explicit
+/// `KeyOrders` you already have lying around — see [`QubeCatalogueExt`],
+/// which adds the same operations as methods directly on [`Qube`].
 #[derive(Debug)]
 pub struct Catalogue {
     pub qube: Qube,
@@ -584,19 +582,6 @@ pub struct Catalogue {
     pub language: HashMap<String, JsonValue>,
     /// Named serving location -> Polytope (or other data-access) URL.
     pub locations: BTreeMap<String, String>,
-}
-
-impl std::ops::Deref for Catalogue {
-    type Target = Qube;
-    fn deref(&self) -> &Qube {
-        &self.qube
-    }
-}
-
-impl std::ops::DerefMut for Catalogue {
-    fn deref_mut(&mut self) -> &mut Qube {
-        &mut self.qube
-    }
 }
 
 impl Catalogue {
@@ -719,6 +704,97 @@ impl Catalogue {
 }
 
 // ---------------------------------------------------------------------------
+// QubeCatalogueExt — the same discovery operations as methods on any Qube,
+// for callers who don't want (or need) a `Catalogue` wrapper.
+// ---------------------------------------------------------------------------
+
+/// Adds [`Catalogue`]'s discovery operations as methods directly on any
+/// [`Qube`], for one-off calls where building a whole `Catalogue` (and
+/// deciding what its `dataset_id`/`language`/`locations` should be) would be
+/// overkill — e.g. a single `axes` call against a `Qube` you already have
+/// key orders for.
+///
+/// ```
+/// use qubed::Qube;
+/// use qubed_meteo::catalogue::{QubeCatalogueExt, Selection, default_key_orders};
+///
+/// let qube = Qube::new();
+/// let axes = qube.axes(&Selection::new()).unwrap();
+/// let requests = qube.mars_requests(&Selection::new(), &default_key_orders(), "default").unwrap();
+///
+/// // Or go the other way and turn this Qube into a full Catalogue, e.g. to
+/// // attach a human-readable `language` to it:
+/// let catalogue = qube.into_catalogue("my-dataset").with_language(Default::default());
+/// ```
+pub trait QubeCatalogueExt {
+    /// `{MARS key: [available values]}` after applying `selection` — i.e.
+    /// "what remains possible on every axis given what's already picked".
+    /// Pass an empty selection to get every axis in the whole qube.
+    fn axes(&self, selection: &Selection) -> Result<BTreeMap<String, Vec<String>>, String>;
+
+    /// Split `selection` into the shortest list of valid, maximally
+    /// compressed MARS requests, using `key_orders`/`dataset_hint` to decide
+    /// presentation order (see [`key_order_for`]).
+    fn mars_requests(
+        &self,
+        selection: &Selection,
+        key_orders: &KeyOrders,
+        dataset_hint: &str,
+    ) -> Result<Vec<MarsRequest>, String>;
+
+    /// [`QubeCatalogueExt::mars_requests`] grouped by the `location`
+    /// metadata of the selected data, sorted by location name. Data without
+    /// a location label is omitted.
+    fn mars_requests_by_location(
+        &self,
+        selection: &Selection,
+        key_orders: &KeyOrders,
+        dataset_hint: &str,
+    ) -> Result<Vec<(String, Vec<MarsRequest>)>, String>;
+
+    /// Select `selection` against this qube, returning the matching subset.
+    fn select_by(&self, selection: &Selection) -> Result<Qube, String>;
+
+    /// Wrap this `Qube` as a [`Catalogue`] with the built-in key-ordering
+    /// tables and no location/language metadata — equivalent to
+    /// [`Catalogue::new`], but as a method so it chains onto whatever built
+    /// the `Qube` (e.g. an adapter's `from_*` call).
+    fn into_catalogue(self, dataset_id: impl Into<String>) -> Catalogue;
+}
+
+impl QubeCatalogueExt for Qube {
+    fn axes(&self, selection: &Selection) -> Result<BTreeMap<String, Vec<String>>, String> {
+        axes(self, selection)
+    }
+
+    fn mars_requests(
+        &self,
+        selection: &Selection,
+        key_orders: &KeyOrders,
+        dataset_hint: &str,
+    ) -> Result<Vec<MarsRequest>, String> {
+        mars_requests(self, selection, key_orders, dataset_hint)
+    }
+
+    fn mars_requests_by_location(
+        &self,
+        selection: &Selection,
+        key_orders: &KeyOrders,
+        dataset_hint: &str,
+    ) -> Result<Vec<(String, Vec<MarsRequest>)>, String> {
+        mars_requests_by_location(self, selection, key_orders, dataset_hint)
+    }
+
+    fn select_by(&self, selection: &Selection) -> Result<Qube, String> {
+        select(self, selection)
+    }
+
+    fn into_catalogue(self, dataset_id: impl Into<String>) -> Catalogue {
+        Catalogue::new(self, dataset_id)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Fetching a Catalogue from a running Omnicat server
 // ---------------------------------------------------------------------------
 
@@ -837,23 +913,42 @@ mod tests {
     }
 
     #[test]
-    fn derefs_to_the_inner_qube() {
+    fn qube_catalogue_ext_axes_and_mars_requests_match_the_catalogue_wrapper() {
+        let qube = sample();
         let cat = Catalogue::new(sample(), "default");
-        // Native `Qube` methods are callable directly on `Catalogue`, with
-        // no need to go through `cat.qube`.
-        assert_eq!(cat.datacube_count(), cat.qube.datacube_count());
-        assert_eq!(cat.to_arena_json(), cat.qube.to_arena_json());
+        let selection = sel(&[("stream", "oper")]);
+
+        // Same results whether called via `Catalogue` or directly on `Qube`.
+        assert_eq!(qube.axes(&selection).unwrap(), cat.axes(&selection).unwrap(),);
+        assert_eq!(
+            qube.mars_requests(&selection, &cat.key_orders, "default").unwrap(),
+            cat.mars_requests(&selection).unwrap(),
+        );
     }
 
     #[test]
-    fn deref_mut_allows_mutating_the_inner_qube() {
-        let mut cat = Catalogue::new(sample(), "default");
-        let before = cat.datacube_count();
-        // `select` is a native `Qube` method; called here through deref.
-        let selected =
-            cat.select(&[("step", Coordinates::from_string("0"))], SelectMode::Default).unwrap();
-        cat.qube = selected;
-        assert!(cat.datacube_count() <= before);
+    fn qube_catalogue_ext_mars_requests_by_location() {
+        let qube = sample();
+        let out = qube
+            .mars_requests_by_location(&sel(&[("step", "0")]), &default_key_orders(), "default")
+            .unwrap();
+        let names: Vec<&str> = out.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, vec!["lumi", "mn5"]);
+    }
+
+    #[test]
+    fn qube_catalogue_ext_select_by() {
+        let qube = sample();
+        let before = qube.datacube_count();
+        let selected = qube.select_by(&sel(&[("step", "0")])).unwrap();
+        assert!(selected.datacube_count() <= before);
+    }
+
+    #[test]
+    fn qube_catalogue_ext_into_catalogue() {
+        let cat = sample().into_catalogue("my-dataset");
+        assert_eq!(cat.dataset_id, "my-dataset");
+        assert!(cat.key_orders.contains_key("default"));
     }
 
     #[test]
