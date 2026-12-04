@@ -876,4 +876,76 @@ mod tests {
             stac_json(&mut q, &Request::new(), &Language::new(), &default_key_orders()).unwrap();
         assert!(out.contains("\"stream\""));
     }
+
+    #[test]
+    fn stac_collection_json_returns_the_default_collection() {
+        let mut q = sample();
+        let out = stac_collection_json(&mut q, "default", &Language::new()).unwrap();
+        assert!(out.contains("\"id\":\"default\""));
+    }
+
+    #[test]
+    fn stac_collection_json_errors_on_unknown_collection() {
+        let mut q = sample();
+        let err = stac_collection_json(&mut q, "nonexistent", &Language::new()).unwrap_err();
+        assert!(err.contains("not found"), "got: {err}");
+    }
+
+    #[test]
+    fn stac_catalog_node_json_root_offers_next_key() {
+        let mut q = sample();
+        let out =
+            stac_catalog_node_json(&mut q, "default", "", &Language::new(), &default_key_orders())
+                .unwrap();
+        assert!(out.contains("\"next_key\""));
+        assert!(out.contains("\"type\":\"Catalog\""));
+    }
+
+    #[test]
+    fn stac_catalog_node_json_leaf_lists_items() {
+        let mut q = sample();
+        // Walk all the way down: stream=oper/param=1/step=0 is a full leaf.
+        let out = stac_catalog_node_json(
+            &mut q,
+            "default",
+            "stream=oper/param=1/step=0",
+            &Language::new(),
+            &default_key_orders(),
+        )
+        .unwrap();
+        assert!(out.contains("\"rel\":\"item\""));
+        assert!(!out.contains("\"next_key\""));
+    }
+
+    #[test]
+    fn ogc_collections_json_lists_default_collection() {
+        let mut q = sample();
+        let out = ogc_collections_json(&mut q, &Language::new()).unwrap();
+        assert!(out.contains("\"id\":\"default\""));
+        assert!(out.contains("\"type\":\"Collection\""));
+    }
+
+    #[test]
+    fn ogc_browse_node_json_root_offers_next_key() {
+        let mut q = sample();
+        let out =
+            ogc_browse_node_json(&mut q, "default", "", &Language::new(), &default_key_orders())
+                .unwrap();
+        assert!(out.contains("\"next_key\""));
+        assert!(out.contains("\"type\":\"BrowseNode\""));
+    }
+
+    #[test]
+    fn ogc_browse_node_json_errors_on_unknown_catalog() {
+        let mut q = sample();
+        let err = ogc_browse_node_json(
+            &mut q,
+            "nonexistent",
+            "",
+            &Language::new(),
+            &default_key_orders(),
+        )
+        .unwrap_err();
+        assert!(err.contains("not found"), "got: {err}");
+    }
 }

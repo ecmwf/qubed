@@ -165,11 +165,55 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    #[cfg(feature = "fdb-support")]
     fn test_json_to_mars_request() {
         let r = json_to_mars_request(&json!({"class": "od", "step": [0, 6]})).unwrap();
         assert!(r.contains("class=od"));
         assert!(r.contains("step=0/6"));
+    }
+
+    #[test]
+    fn json_to_mars_request_rejects_non_object_input() {
+        assert!(json_to_mars_request(&json!(["not", "an", "object"])).is_err());
+    }
+
+    #[test]
+    fn json_to_mars_request_rejects_nested_objects() {
+        assert!(json_to_mars_request(&json!({"class": {"nested": true}})).is_err());
+    }
+
+    #[test]
+    fn parse_compact_line_strips_braces_and_dedupes_keys() {
+        let line = "retrieve,class=od,{expver=0001,stream=oper},class=rd,step=0/6/12";
+        let (datacube, order) = parse_compact_line(line).expect("should parse");
+        // The second "class=rd" is ignored since "class" already appeared.
+        assert_eq!(order, vec!["class", "expver", "stream", "step"]);
+        assert_eq!(datacube.coordinates()["class"].to_string(), "od");
+        assert_eq!(datacube.coordinates()["step"].to_string(), "0/6/12");
+    }
+
+    #[test]
+    fn parse_compact_line_returns_none_for_lines_with_no_valid_keys() {
+        assert!(parse_compact_line("retrieve").is_none());
+        assert!(parse_compact_line("").is_none());
+    }
+
+    #[test]
+    fn make_coords_preserves_leading_zeros_as_strings() {
+        let coords = make_coords(&["0001", "0002"]).unwrap();
+        assert_eq!(coords.to_string(), "0001/0002");
+    }
+
+    #[test]
+    fn make_coords_parses_plain_integers_and_floats() {
+        let ints = make_coords(&["0", "6", "12"]).unwrap();
+        assert_eq!(ints.to_string(), "0/6/12");
+        let floats = make_coords(&["1.5"]).unwrap();
+        assert_eq!(floats.to_string(), "1.5");
+    }
+
+    #[test]
+    fn make_coords_returns_none_for_empty_input() {
+        assert!(make_coords(&[]).is_none());
     }
 
     #[test]

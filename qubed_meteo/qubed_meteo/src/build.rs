@@ -216,4 +216,61 @@ mod tests {
         let b = from_availability_records(&reversed, &order).unwrap();
         assert_eq!(a, b, "same records in a different order must build an identical Qube");
     }
+
+    #[test]
+    fn non_object_entries_are_an_error() {
+        assert!(from_dense_cubes(&[json!(["not", "an", "object"])], &[]).is_err());
+        assert!(from_availability_records(&[json!(5)], &[]).is_err());
+    }
+
+    #[test]
+    fn non_array_dimension_in_a_dense_cube_is_an_error() {
+        let err = from_dense_cubes(&[json!({"param": 1})], &[]).unwrap_err();
+        assert!(err.contains("must be a JSON array"), "got: {err}");
+    }
+
+    #[test]
+    fn scalar_coordinates_rejects_separators_in_strings() {
+        assert!(scalar_coordinates(&[json!("a/b")]).is_err());
+        assert!(scalar_coordinates(&[json!("a,b")]).is_err());
+    }
+
+    #[test]
+    fn scalar_coordinates_rejects_out_of_range_and_non_finite_numbers() {
+        assert!(scalar_coordinates(&[json!(i64::MAX)]).is_err());
+        assert!(scalar_coordinates(&[json!(f64::NAN)]).is_err());
+    }
+
+    #[test]
+    fn scalar_coordinates_rejects_non_scalar_values() {
+        assert!(scalar_coordinates(&[json!(["nested"])]).is_err());
+        assert!(scalar_coordinates(&[json!({"nested": true})]).is_err());
+        assert!(scalar_coordinates(&[json!(null)]).is_err());
+    }
+
+    #[test]
+    fn scalar_coordinates_accepts_bools_and_integers_and_floats() {
+        assert!(scalar_coordinates(&[json!(true), json!(false)]).is_ok());
+        assert!(scalar_coordinates(&[json!(1), json!(-2)]).is_ok());
+        assert!(scalar_coordinates(&[json!(1.5)]).is_ok());
+    }
+
+    #[test]
+    fn order_dims_puts_preferred_first_then_sorts_the_rest() {
+        let present =
+            vec!["z".to_string(), "a".to_string(), "param".to_string(), "class".to_string()];
+        let preferred = vec!["class".to_string(), "param".to_string()];
+        let dims = order_dims(present.into_iter(), &preferred);
+        assert_eq!(dims, vec!["class", "param", "a", "z"]);
+    }
+
+    #[test]
+    fn empty_dims_in_a_dense_cube_are_skipped() {
+        // Every dim has an empty array of values -> no datacube is built for
+        // this cube at all.
+        let cubes = vec![json!({"param": []}), json!({"param": [1]})];
+        let order = vec!["param".to_string()];
+        let q = from_dense_cubes(&cubes, &order).unwrap();
+        assert_eq!(q.to_datacubes().len(), 1);
+    }
 }

@@ -157,6 +157,58 @@ impl ToDssConstraints for Qube {
 mod tests_constraints_json {
     use super::*;
     use qubed::Coordinates;
+    use serde_json::json;
+
+    #[test]
+    fn from_dss_constraints_parses_a_single_datacube() {
+        let input = json!([
+            {"origin": ["ecmf"], "year": [2020, 2021], "variable": ["2t", "tp"]}
+        ]);
+        let qube = Qube::from_dss_constraints(&input).unwrap();
+        let dcs = qube.to_datacubes();
+        assert_eq!(dcs.len(), 1);
+        let sel = vec![
+            ("origin", Coordinates::from_string("ecmf")),
+            ("year", Coordinates::from_string("2020")),
+            ("variable", Coordinates::from_string("2t")),
+        ];
+        let matched = qube.select(&sel, qubed::select::SelectMode::Prune).unwrap();
+        assert!(!matched.is_empty());
+    }
+
+    #[test]
+    fn from_dss_constraints_merges_multiple_datacubes() {
+        let input = json!([
+            {"origin": ["ecmf"], "variable": ["2t"]},
+            {"origin": ["dwd"], "variable": ["tp"]},
+        ]);
+        let qube = Qube::from_dss_constraints(&input).unwrap();
+        let dcs = qube.to_datacubes();
+        assert_eq!(dcs.len(), 2);
+
+        let ecmf_tp = qube
+            .select(
+                &[
+                    ("origin", Coordinates::from_string("ecmf")),
+                    ("variable", Coordinates::from_string("tp")),
+                ],
+                qubed::select::SelectMode::Prune,
+            )
+            .unwrap();
+        assert!(ecmf_tp.is_empty(), "ecmf/tp should not exist — not in the input");
+    }
+
+    #[test]
+    fn round_trips_through_to_dss_constraints_and_back() {
+        let input = json!([
+            {"origin": ["ecmf"], "year": [2020], "variable": ["2t", "tp"]},
+            {"origin": ["dwd"], "year": [2021], "variable": ["msl"]},
+        ]);
+        let qube = Qube::from_dss_constraints(&input).unwrap();
+        let encoded = qube.to_dss_constraints();
+        let round_tripped = Qube::from_dss_constraints(&encoded).unwrap();
+        assert_eq!(qube.datacube_count(), round_tripped.datacube_count());
+    }
 
     #[test]
     fn test_to_constraints_json_multiple_coordinates() {

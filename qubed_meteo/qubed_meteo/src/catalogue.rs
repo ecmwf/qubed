@@ -566,6 +566,14 @@ fn requests_for_selected(
 /// meteorological catalogue: its canonical key ordering (for presenting and
 /// compressing selections), the human-readable "language" describing its
 /// dimensions and values, and the named serving locations that hold its data.
+///
+/// `Catalogue` [`Deref`](std::ops::Deref)s to its inner [`Qube`], so any
+/// native `qubed::Qube` method (`.select(...)`, `.datacube_count()`,
+/// `.to_arena_json()`, ...) can be called directly on a `Catalogue` value —
+/// there's no need to reach into `.qube` first. Methods defined here that
+/// share a name with a `Qube` method (there are none today, but keep this in
+/// mind if you add one) would shadow the inherited one.
+#[derive(Debug)]
 pub struct Catalogue {
     pub qube: Qube,
     pub dataset_id: String,
@@ -576,6 +584,19 @@ pub struct Catalogue {
     pub language: HashMap<String, JsonValue>,
     /// Named serving location -> Polytope (or other data-access) URL.
     pub locations: BTreeMap<String, String>,
+}
+
+impl std::ops::Deref for Catalogue {
+    type Target = Qube;
+    fn deref(&self) -> &Qube {
+        &self.qube
+    }
+}
+
+impl std::ops::DerefMut for Catalogue {
+    fn deref_mut(&mut self) -> &mut Qube {
+        &mut self.qube
+    }
 }
 
 impl Catalogue {
@@ -813,5 +834,52 @@ mod tests {
         let text = cat.describe();
         assert!(text.contains("Catalogue: default"));
         assert!(text.contains("stream"));
+    }
+
+    #[test]
+    fn derefs_to_the_inner_qube() {
+        let cat = Catalogue::new(sample(), "default");
+        // Native `Qube` methods are callable directly on `Catalogue`, with
+        // no need to go through `cat.qube`.
+        assert_eq!(cat.datacube_count(), cat.qube.datacube_count());
+        assert_eq!(cat.to_arena_json(), cat.qube.to_arena_json());
+    }
+
+    #[test]
+    fn deref_mut_allows_mutating_the_inner_qube() {
+        let mut cat = Catalogue::new(sample(), "default");
+        let before = cat.datacube_count();
+        // `select` is a native `Qube` method; called here through deref.
+        let selected =
+            cat.select(&[("step", Coordinates::from_string("0"))], SelectMode::Default).unwrap();
+        cat.qube = selected;
+        assert!(cat.datacube_count() <= before);
+    }
+
+    #[test]
+    fn with_key_orders_merges_on_top_of_defaults() {
+        let mut overrides = KeyOrders::new();
+        overrides.insert("my-dataset".to_string(), vec!["step".to_string(), "param".to_string()]);
+        let cat = Catalogue::new(sample(), "my-dataset").with_key_orders(overrides);
+        assert_eq!(cat.key_orders["my-dataset"], vec!["step", "param"]);
+        // Built-in tables for other datasets still present.
+        assert!(cat.key_orders.contains_key("default"));
+    }
+
+    #[test]
+    fn with_key_orders_only_discards_the_builtin_tables() {
+        let mut only = KeyOrders::new();
+        only.insert("my-dataset".to_string(), vec!["step".to_string()]);
+        let cat = Catalogue::new(sample(), "my-dataset").with_key_orders_only(only);
+        assert_eq!(cat.key_orders.len(), 1);
+        assert!(!cat.key_orders.contains_key("default"));
+    }
+
+    #[test]
+    fn with_language_attaches_descriptions() {
+        let mut language = HashMap::new();
+        language.insert("param".to_string(), serde_json::json!({"description": "parameter"}));
+        let cat = Catalogue::new(sample(), "default").with_language(language);
+        assert_eq!(cat.language["param"]["description"], "parameter");
     }
 }

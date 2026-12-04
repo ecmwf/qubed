@@ -44,6 +44,19 @@ pub fn fetch(catalogue_url: &str, dataset_id: &str) -> Result<Catalogue, String>
         .json()
         .map_err(|e| format!("invalid JSON from dataset qube endpoint: {e}"))?;
 
+    catalogue_from_responses(dataset_id, config, arena)
+}
+
+/// Build a [`Catalogue`] from the already-fetched JSON bodies of
+/// `/ai-catalogue/config` and `/ai-catalogue/dataset/{dataset_id}/qube`.
+/// Split out from [`fetch`] so the parsing logic — merging
+/// `presentation.order` into the built-in key orders, pulling out
+/// `language`/`locations` — can be unit-tested without a live server.
+fn catalogue_from_responses(
+    dataset_id: &str,
+    config: JsonValue,
+    arena: JsonValue,
+) -> Result<Catalogue, String> {
     let qube = Qube::from_arena_json(arena)?;
 
     let mut key_orders = default_key_orders();
@@ -72,4 +85,63 @@ pub fn fetch(catalogue_url: &str, dataset_id: &str) -> Result<Catalogue, String>
         .unwrap_or_default();
 
     Ok(Catalogue { qube, dataset_id: dataset_id.to_string(), key_orders, language, locations })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample_arena() -> JsonValue {
+        json!({"version": "1", "qube": [
+            {"dim": "root", "parent": null, "coords": null, "children": [1]},
+            {"dim": "stream", "parent": 0, "coords": {"strings": ["oper"]}, "children": []}
+        ]})
+    }
+
+    #[test]
+    fn merges_presentation_order_on_top_of_defaults() {
+        let config = json!({
+            "presentation": {"datasets": {"my-dataset": {"order": ["stream", "param"]}}}
+        });
+        let cat = catalogue_from_responses("my-dataset", config, sample_arena()).unwrap();
+        assert_eq!(cat.key_orders["my-dataset"], vec!["stream", "param"]);
+        // Built-in tables for other datasets are preserved.
+        assert!(cat.key_orders.contains_key("default"));
+    }
+
+    #[test]
+    fn missing_presentation_order_falls_back_to_defaults() {
+        let cat = catalogue_from_responses("unknown-dataset", json!({}), sample_arena()).unwrap();
+        assert!(!cat.key_orders.contains_key("unknown-dataset"));
+        assert!(cat.key_orders.contains_key("default"));
+        assert!(cat.language.is_empty());
+        assert!(cat.locations.is_empty());
+    }
+
+    #[test]
+    fn extracts_language_and_locations() {
+        let config = json!({
+            "language": {"param": {"description": "parameter"}},
+            "locations": {"lumi": "https://lumi.example/", "mn5": "https://mn5.example/"}
+        });
+        let cat = catalogue_from_responses("my-dataset", config, sample_arena()).unwrap();
+        assert_eq!(cat.language["param"]["description"], "parameter");
+        assert_eq!(cat.locations["lumi"], "https://lumi.example/");
+        assert_eq!(cat.locations["mn5"], "https://mn5.example/");
+    }
+
+    #[test]
+    fn empty_order_array_does_not_override_defaults() {
+        let config = json!({"presentation": {"datasets": {"my-dataset": {"order": []}}}});
+        let cat = catalogue_from_responses("my-dataset", config, sample_arena()).unwrap();
+        assert!(!cat.key_orders.contains_key("my-dataset"));
+    }
+
+    #[test]
+    fn invalid_arena_json_is_an_error() {
+        let err = catalogue_from_responses("my-dataset", json!({}), json!({"not": "an arena"}))
+            .unwrap_err();
+        assert!(!err.is_empty());
+    }
 }
