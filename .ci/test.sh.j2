@@ -1,0 +1,24 @@
+{% extends "ci-infrastructure/python-runner.sh.j2" %}
+{% block set_environment %}
+export CC="$(command -v {{ c_compiler_binary | sh }})" CXX="$(command -v {{ cxx_compiler_binary | sh }})"
+host="$(rustc -vV | sed -n 's/^host: //p')"
+export "CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<<"$host")_LINKER=$CC"
+{% endblock %}
+{% block build %}
+cd "$CI_SOURCE_DIR"
+cargo fmt -- --check
+cargo fmt --manifest-path qubed_meteo/qubed_meteo/Cargo.toml -- --check
+cargo test -p qubed
+cargo test --manifest-path qubed_meteo/qubed_meteo/Cargo.toml
+rm -rf "$wheels"
+uv build --wheel --out-dir "$wheels" py_qubed
+uv build --wheel --out-dir "$wheels" qubed_meteo/py_qubed_meteo
+{% endblock %}
+{% block install %}
+uv pip install "$wheels"/*.whl pytest
+{% endblock %}
+{% block test %}
+cd "$CI_SOURCE_DIR"
+# Not python -m pytest: the source tree has a qubed/ directory (the Rust crate).
+pytest -q py_qubed/tests
+{% endblock %}

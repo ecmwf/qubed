@@ -1,0 +1,28 @@
+[package]
+name = "qubed"
+repo = "ecmwf/qubed"
+visibility = "public"
+compiler-inputs = []
+ci-schedule = "44 1 * * *"
+ci-pre-commit = false
+
+[matrix.test]
+triggers = ["upstream-change", "rebuild-request"]
+
+[matrix.test.defaults]
+sccache = false
+job-script = "./.ci/test.sh.j2"
+runs-on = "ubuntu-latest"
+container = "eccr.ecmwf.int/public-ci-images/ubuntu24.04-gcc13-gfortran13-boost-qt6-rust1.90"
+platform = "ubuntu-24.04"
+c-compiler = "gcc-13"
+cxx-compiler = "g++-13"
+
+[[matrix.test.include]]
+python-version = "3.11"
+
+[[matrix.test.include]]
+python-version = "3.12"
+
+[[matrix.test.include]]
+python-version = "3.13"

@@ -1,122 +1,117 @@
+# GENERATED FILE - DO NOT EDIT.
+# Regenerate via the ci-infrastructure-generate CLI.
+# Source of truth: each repo's .ci/manifest.toml.
 name: CI
 
 on:
-  # Trigger the workflow on push to master or develop, except tag creation
   push:
-    branches:
-      - "main"
-    tags-ignore:
-      - "**"
+    branches: [develop, master, main]
+  pull_request:
+    types: [opened, reopened, synchronize]
+  workflow_dispatch:
+  schedule:
+    - cron: "44 1 * * *"
 
-  # Trigger the workflow on pull request
-  pull_request: ~
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
-  # Trigger the workflow manually
-  workflow_dispatch: ~
+permissions:
+  contents: read
 
-  # Trigger after public PR approved for CI
-  pull_request_target:
-    types: [labeled]
+env:
+  ARTIFACT_POLL_INTERVAL: ${{ vars.ARTIFACT_POLL_INTERVAL || '60' }}
+  ARTIFACT_WAIT_TIMEOUT: ${{ vars.ARTIFACT_WAIT_TIMEOUT || '1800' }}
+  ARTIFACT_S3_ENDPOINT: ${{ secrets.ARTIFACT_S3_ENDPOINT }}
+  ARTIFACT_S3_BUCKET: ${{ secrets.ARTIFACT_S3_BUCKET }}
+  SCCACHE_BUCKET: ${{ secrets.SCCACHE_BUCKET }}
+  AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+  AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
 
 jobs:
-  checks-and-wheels:
+  ci-approval:
     runs-on: ubuntu-latest
-
+    permissions:
+      pull-requests: write
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - uses: ecmwf/ci-infrastructure/actions/require-ci-approval@main
 
-      - name: Check workspace versions match
-        run: |
-          python3 - <<'EOF'
-          import re, sys
-
-          def workspace_version(path):
-              in_section = False
-              for line in open(path):
-                  if line.strip() == "[workspace.package]":
-                      in_section = True
-                  elif line.strip().startswith("[") and in_section:
-                      break
-                  elif in_section:
-                      m = re.match(r'\s*version\s*=\s*"([^"]+)"', line)
-                      if m:
-                          return m.group(1)
-              raise ValueError(f"No version found in {path}")
-
-          v1 = workspace_version("Cargo.toml")
-          v2 = workspace_version("qubed_meteo/Cargo.toml")
-          if v1 != v2:
-              print(f"Version mismatch: Cargo.toml={v1!r}  qubed_meteo/Cargo.toml={v2!r}", file=sys.stderr)
-              sys.exit(1)
-          print(f"Workspace versions match: {v1}")
-          EOF
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      # Cache Cargo registry + target to speed up Rust and extension builds.
-      - name: Cache cargo + target
-        uses: Swatinem/rust-cache@v2
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+  resolve:
+    needs: ci-approval
+    runs-on: ubuntu-latest
+    outputs:
+      matrices: ${{ steps.r.outputs.json }}
+    steps:
+      - id: mint
+        uses: ecmwf/ci-infrastructure/actions/mint-token@main
         with:
-          python-version: "3.12"
-
-      # Create a dedicated venv for all Python/pip operations in this job, and
-      # immediately harden pip + certifi inside it before installing anything
-      # else. This protects against the compromised eMudhra (emSign)
-      # intermediate CAs: several of their private keys were found to be weak,
-      # and an attacker could use them to impersonate trusted sites such as
-      # pypi.org/python.org. Tools that still trust those certificates (pip,
-      # certifi, uv, ...) could be tricked into installing malicious packages.
-      # Pinning pip to a known-good release (by hash) and upgrading certifi to
-      # a version with the emSign root removed closes that gap before any
-      # package is fetched from PyPI.
-      - name: Set up hardened Python venv
-        run: |
-          python3 -m venv .ci-venv
-          .ci-venv/bin/python -m pip install "pip @ https://files.pythonhosted.org/packages/3f/06/3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl#sha256=fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70"
-          .ci-venv/bin/python -m pip install --upgrade "certifi>=2026.10.19"
-
-      - name: Install maturin
-        run: .ci-venv/bin/python -m pip install maturin
-
-      - name: Check Rust formatting (qubed workspace)
-        run: cargo fmt -- --check
-
-      - name: Check Rust formatting (qubed_meteo workspace)
-        run: cargo fmt --manifest-path qubed_meteo/qubed_meteo/Cargo.toml -- --check
-
-      - name: Run Rust tests (qubed workspace)
-        run: cargo test -p qubed
-
-      - name: Run Rust tests (qubed_meteo workspace)
-        run: cargo test --manifest-path qubed_meteo/qubed_meteo/Cargo.toml
-
-      # Build the two Python extension packages that wrap the Rust crates.
-      - name: Build qubed wheel
-        run: .ci-venv/bin/maturin build -m py_qubed/Cargo.toml
-
-      - name: Build qubed-meteo wheel
-        working-directory: qubed_meteo
-        run: |
-          ../.ci-venv/bin/maturin build \
-            -m py_qubed_meteo/Cargo.toml
-
-      # Install built wheels into the hardened venv and run pytest.
-      - name: Run Python binding tests
-        run: |
-          .ci-venv/bin/python -m pip install pytest target/wheels/qubed-*.whl
-          .ci-venv/bin/python -m pytest -q py_qubed/tests
-          .ci-venv/bin/python -m pip install qubed_meteo/target/wheels/qubed_meteo-*.whl
-          .ci-venv/bin/python -m pytest -q qubed_meteo/py_qubed_meteo/tests
-
-      - name: Upload wheel artifacts
-        uses: actions/upload-artifact@v4
+          client-id: ${{ vars.CI_READER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_READER_APP_PRIVATE_KEY }}
+          repositories: qubed
+          permissions: contents:read actions:read
+      - uses: actions/checkout@v6
         with:
-          name: wheels-linux
-          path: |
-            target/wheels/*.whl
-            qubed_meteo/target/wheels/*.whl
+          persist-credentials: false
+      - id: r
+        uses: ecmwf/ci-infrastructure/actions/resolve-deps@main
+        with:
+          matrix: test
+          token: ${{ steps.mint.outputs.token }}
+
+  test:
+    needs: [ci-approval, resolve]
+    name: test (${{ matrix._resolved['job-name'] }})
+    runs-on: ${{ matrix['runs-on'] }}
+    container:
+      image: ${{ matrix.container || '' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrices).test }}
+    steps:
+      - name: Announce image
+        uses: ecmwf/ci-infrastructure/actions/announce-image@main
+      - id: mint
+        uses: ecmwf/ci-infrastructure/actions/mint-token@main
+        with:
+          client-id: ${{ vars.CI_READER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_READER_APP_PRIVATE_KEY }}
+          repositories: qubed
+          permissions: contents:read actions:read
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Fetch resolved deps
+        id: deps
+        uses: ecmwf/ci-infrastructure/actions/fetch-deps@main
+        with:
+          deps-json: ${{ toJSON(matrix._resolved.deps) }}
+          token: ${{ steps.mint.outputs.token }}
+      - name: Print dependency table
+        uses: ecmwf/ci-infrastructure/actions/print-dep-table@main
+        with:
+          resolved: ${{ toJSON(matrix._resolved) }}
+      - name: Build
+        id: build
+        uses: ecmwf/ci-infrastructure/actions/run-job-script@main
+        with:
+          job-script: ${{ matrix.job-script }}
+          matrix-leg: ${{ toJSON(matrix) }}
+          package: qubed
+          cmake-prefix-path: ${{ steps.deps.outputs.cmake-prefix-path }}
+      - name: Publish
+        uses: ecmwf/ci-infrastructure/actions/publish-artifact@main
+        with:
+          install-path: ${{ steps.build.outputs.install-path }}
+          artifact-name: ${{ matrix._resolved['own-artifact-name'] }}
+
+  ci-result:
+    name: collect results
+    if: always()
+    needs: [ci-approval, resolve, test]
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - uses: ecmwf/ci-infrastructure/actions/ci-result@main
+        with:
+          needs: ${{ toJSON(needs) }}
