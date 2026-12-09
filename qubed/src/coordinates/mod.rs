@@ -1296,4 +1296,29 @@ mod tests {
         let c = Coordinates::from_string("single");
         assert_eq!(c, strs(&["single"]));
     }
+
+    #[test]
+    fn append_float_with_tolerance_folds_near_duplicates_on_empty_coordinates() {
+        let mut c = Coordinates::Empty;
+        c.append_float_with_tolerance(0.1, 12);
+        c.append_float_with_tolerance(0.1 + 4e-13, 12);
+        c.append_float_with_tolerance(0.2, 12);
+        assert_eq!(c.len(), 2);
+    }
+
+    #[test]
+    fn append_float_with_tolerance_folds_near_duplicates_on_existing_floats() {
+        let mut c = Coordinates::from(1.0f64);
+        c.append_float_with_tolerance(1.0 + 2e-13, 12);
+        assert_eq!(c.len(), 1);
+    }
+
+    #[test]
+    fn append_float_with_tolerance_on_mixed_coordinates() {
+        let mut c = Coordinates::Empty;
+        c.append(1_i32); // forces Mixed once a float is appended alongside it
+        c.append_float_with_tolerance(2.0, 12);
+        c.append_float_with_tolerance(2.0 + 1e-13, 12);
+        assert_eq!(c.len(), 2); // one int + one (deduped) float
+    }
 }

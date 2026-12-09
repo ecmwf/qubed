@@ -3,6 +3,29 @@ use std::hash::Hash;
 use crate::coordinates::{Coordinates, IntersectionResult};
 use tiny_vec::TinyVec;
 
+/// Round `value` to `decimal_places` decimal places.
+///
+/// Used to canonicalise float coordinates that are logically equal but differ by a tiny amount
+/// of floating-point noise (e.g. the same physical grid point computed along two different code
+/// paths, such as a cyclic remap vs. a direct grid lookup). Rounding first, rather than comparing
+/// with a tolerance at every equality/hash/set operation, keeps `FloatCoordinates`' existing
+/// bit-exact equality, hashing and set operations sound: a tolerance-based `abs(a - b) <= tol`
+/// comparison is not transitive (`a~b` and `b~c` doesn't imply `a~c`), which would silently break
+/// `HashSet`/sorted-set invariants used elsewhere (`contains`, `intersect`). Canonicalising to a
+/// single representative value per equivalence class sidesteps that: after rounding, "equal
+/// within tolerance" literally means "equal", which is what every existing operation assumes.
+pub fn round_to_tolerance(value: f64, decimal_places: i32) -> f64 {
+    if !value.is_finite() || decimal_places < 0 {
+        return value;
+    }
+    let factor = 10f64.powi(decimal_places);
+    (value * factor).round() / factor
+}
+
+/// Decimal places corresponding to polytope's default per-axis tolerance (`tol = 1e-12`,
+/// `IntDatacubeAxis`/`FloatDatacubeAxis`): `-log10(1e-12) = 12`.
+pub const DEFAULT_TOLERANCE_DECIMAL_PLACES: i32 = 12;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum FloatCoordinates {
     List(TinyVec<f64, 4>),
@@ -23,6 +46,25 @@ impl FloatCoordinates {
         match self {
             FloatCoordinates::List(list) => list.push(new_coord),
         }
+    }
+
+    /// Insert `value` rounded to `decimal_places` decimal places, skipping the insert if a
+    /// (rounded) value already equal to it is present. Returns the rounded value that was
+    /// inserted (or that was already present).
+    ///
+    /// Unlike plain `append`, this enforces set semantics (no duplicate values) -- needed
+    /// because rounding is specifically meant to fold near-duplicate values together, so
+    /// skipping the dedup check would defeat the point.
+    pub(crate) fn insert_rounded(&mut self, value: f64, decimal_places: i32) -> f64 {
+        let rounded = round_to_tolerance(value, decimal_places);
+        match self {
+            FloatCoordinates::List(list) => {
+                if !list.iter().any(|&v| v.to_bits() == rounded.to_bits()) {
+                    list.push(rounded);
+                }
+            }
+        }
+        rounded
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -144,6 +186,48 @@ impl From<&[f64]> for Coordinates {
 mod tests {
     use super::*;
     use tiny_vec::TinyVec;
+
+    #[test]
+    fn test_round_to_tolerance_rounds_to_decimal_places() {
+        assert_eq!(round_to_tolerance(1.0000000000001234, 12), 1.0);
+        assert_eq!(round_to_tolerance(0.1 + 0.2, 10), 0.3); // classic float noise
+        assert_eq!(round_to_tolerance(5.0, 12), 5.0);
+    }
+
+    #[test]
+    fn test_round_to_tolerance_passes_through_non_finite_and_invalid_places() {
+        assert!(round_to_tolerance(f64::NAN, 12).is_nan());
+        assert_eq!(round_to_tolerance(f64::INFINITY, 12), f64::INFINITY);
+        assert_eq!(round_to_tolerance(1.23456, -1), 1.23456); // negative places: no-op
+    }
+
+    #[test]
+    fn test_insert_rounded_folds_near_duplicate_values() {
+        let mut coords = FloatCoordinates::default();
+        let a = coords.insert_rounded(0.1, DEFAULT_TOLERANCE_DECIMAL_PLACES);
+        // Noise at ~1e-13, well within the default 1e-12 tolerance: folds into the same value.
+        let b = coords.insert_rounded(0.1 + 3e-13, DEFAULT_TOLERANCE_DECIMAL_PLACES);
+        assert_eq!(a, b);
+        assert_eq!(coords.len(), 1);
+    }
+
+    #[test]
+    fn test_insert_rounded_keeps_values_outside_tolerance_distinct() {
+        let mut coords = FloatCoordinates::default();
+        coords.insert_rounded(0.1, DEFAULT_TOLERANCE_DECIMAL_PLACES);
+        // Comfortably outside 1e-12: a genuinely distinct value.
+        coords.insert_rounded(0.1 + 1e-6, DEFAULT_TOLERANCE_DECIMAL_PLACES);
+        assert_eq!(coords.len(), 2);
+    }
+
+    #[test]
+    fn test_insert_rounded_is_idempotent_for_exact_repeats() {
+        let mut coords = FloatCoordinates::default();
+        coords.insert_rounded(42.0, DEFAULT_TOLERANCE_DECIMAL_PLACES);
+        coords.insert_rounded(42.0, DEFAULT_TOLERANCE_DECIMAL_PLACES);
+        coords.insert_rounded(42.0, DEFAULT_TOLERANCE_DECIMAL_PLACES);
+        assert_eq!(coords.len(), 1);
+    }
 
     #[test]
     fn test_float_coordinates_append_and_len() {

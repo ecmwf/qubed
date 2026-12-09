@@ -179,6 +179,33 @@ impl Coordinates {
         }
     }
 
+    /// Append a float coordinate value rounded to `decimal_places` decimal places, folding it
+    /// into an existing (rounded) value already present instead of adding a duplicate.
+    ///
+    /// Use this instead of `append`/`append_float` for axes where equal-within-tolerance values
+    /// should be treated as the same coordinate (e.g. to match polytope's `axis.can_round`/`tol`
+    /// semantics) -- see [`crate::coordinates::floats::round_to_tolerance`] for why rounding,
+    /// rather than tolerance-based comparison, is how this is implemented.
+    pub fn append_float_with_tolerance(&mut self, value: f64, decimal_places: i32) {
+        match self {
+            Coordinates::Floats(floats) => {
+                floats.insert_rounded(value, decimal_places);
+            }
+            Coordinates::Mixed(mixed) => {
+                mixed.floats.insert_rounded(value, decimal_places);
+            }
+            Coordinates::Empty => {
+                let mut floats = crate::coordinates::floats::FloatCoordinates::default();
+                floats.insert_rounded(value, decimal_places);
+                *self = Coordinates::Floats(floats);
+            }
+            _ => {
+                self.convert_to_mixed();
+                self.append_float_with_tolerance(value, decimal_places);
+            }
+        }
+    }
+
     fn append_integer(&mut self, value: i32) {
         match self {
             Coordinates::Integers(ints) => {
