@@ -582,6 +582,82 @@ q3 = copy.deepcopy(q)
 
 ---
 
+### Node handles (opaque per-node payloads)
+
+#### `set_node_handle(path: dict, key: str, handle: int)`
+
+#### `get_node_handle(path: dict, key: str) -> list[int]`
+
+Attach/read a caller-defined `u64` handle on the node identified by `path`, under metadata
+key `key`. A handle is meant to be a lookup key into a side-table the *caller* owns (e.g. a
+dict of retrieved result arrays, backend indexes, or tags), not data Qubed interprets itself.
+This lets a Qube carry a reference to data that doesn't belong in Rust — large numpy arrays,
+arbitrary Python objects, or data (like a ragged point cloud) that isn't actually a clean
+cross-product and so wouldn't benefit from being represented as real tree structure anyway.
+
+```python
+q = Qube.from_json({"class=od": {"expver=0001": {"param=1/2": {}}}})
+path = {"class": "od", "expver": "0001", "param": "1"}
+
+side_table = {}
+side_table[1] = {"result": [...], "indexes": [...]}
+q.set_node_handle(path, "payload", 1)
+
+handle = q.get_node_handle(path, "payload")[0]
+data = side_table[handle]
+```
+
+Like `get_metadata`, `get_node_handle` walks the ancestor chain, since `set_metadata`
+auto-consolidates uniform metadata upward; a second `set_node_handle` call on the same path
+finds and unions with any handle already reachable there rather than overwriting it, so
+`get_node_handle` always returns every handle set for that key along the path, sorted and
+deduplicated.
+
+#### Pattern: bulk/ragged leaves
+
+Some data genuinely isn't a cross-product and so can't compress the way the rest of a Qube
+does — for example a polygon selection's per-latitude, ragged list of longitudes. Representing
+every point as real tree nodes defeats the point of using Qubed (no compression is possible and
+node count explodes); instead, model it as **one placeholder leaf node** per such selection,
+naming the ragged payload via a dedicated leaf *dimension* whose coordinate value is the handle
+itself:
+
+```python
+bulk_leaves = {}  # handle -> {"lat": ..., "lon_per_lat": [...], "indexes": ..., "tags": ...}
+
+handle = next(bulk_leaf_counter)
+bulk_leaves[handle] = {"lat": lat_array, "lon_per_lat": ragged_lon_arrays, "indexes": indexes}
+q = q.append_datacube({"class": "od", "param": "1", "bulk_grid_handle": str(handle)})
+```
+
+Everything above the placeholder leaf (`class`, `param`, ... in the example) still benefits
+from Qubed's compression, union and selection; only the genuinely ragged part is left to the
+caller, same as it would have to be in any other representation.
+
+**Use the handle as the leaf's own coordinate value, not as `set_node_handle` metadata.**
+Compression merges sibling subtrees whenever they become structurally identical, and metadata
+on merged nodes is *unioned* — which is correct for metadata that's fine to share once nodes
+coalesce (tags, provenance), but wrong for a payload reference that must stay 1:1 with a single
+leaf. Two bulk leaves under otherwise-identical subtrees (e.g. `param=1` and `param=2` both
+having a single `bulk_grid_handle=<handle>` child) would compress into one node whose
+`bulk_grid_handle` metadata named *both* handles, losing which payload belongs to which param:
+
+```python
+# DON'T: handle as metadata — compress can fold param=1 and param=2's identical-looking
+# "grid=bulk" leaves into one node and union their handles together.
+q.set_node_handle(path, "bulk_grid", handle)
+
+# DO: handle as the leaf's own coordinate value — two different handles are two different
+# coordinate values, so compress never has a reason to merge the leaves (or the params above
+# them) together.
+q = q.append_datacube({..., "bulk_grid_handle": str(handle)})
+```
+
+With the handle as the coordinate value, `set_node_handle`/`get_node_handle` are unnecessary for
+this particular pattern; they're for metadata that genuinely should merge when subtrees do.
+
+---
+
 ### Special Methods
 
 | Method | Description |
