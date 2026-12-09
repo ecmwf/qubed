@@ -382,6 +382,13 @@ fn serialize_metadata_values(values: &MetadataValues) -> Value {
             m.insert("per_coord_strings".to_string(), Value::Array(arr));
             Value::Object(m)
         }
+        MetadataValues::Handles(set) => {
+            let arr: Vec<Value> =
+                set.iter().map(|&v| Value::Number(serde_json::Number::from(v))).collect();
+            let mut m = Map::new();
+            m.insert("handles".to_string(), Value::Array(arr));
+            Value::Object(m)
+        }
     }
 }
 
@@ -413,6 +420,11 @@ fn deserialize_metadata_values(val: &Value) -> Option<MetadataValues> {
                 })
                 .collect();
             Some(MetadataValues::PerCoordStrings(strings))
+        }
+        Value::Object(vm) if vm.contains_key("handles") => {
+            let arr = vm.get("handles")?.as_array()?;
+            let handles: Vec<u64> = arr.iter().filter_map(|v| v.as_u64()).collect();
+            Some(MetadataValues::from_handles(&handles))
         }
         _ => None,
     }

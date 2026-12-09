@@ -34,6 +34,17 @@ pub enum MetadataValues {
     /// One sorted string-set per coordinate, in the same sorted order as the node's
     /// `Coordinates`.  `len()` equals the number of coordinates on the node.
     PerCoordStrings(Vec<Vec<String>>),
+    /// Opaque `u64` handles naming node-level payloads held by the caller (e.g. a Python-side
+    /// side-table of retrieved results, indexes or tags keyed by handle).  Qubed never
+    /// interprets the values a handle names: it only stores, compresses and serialises the
+    /// handle itself, leaving lifecycle and resolution of the referenced data to the caller.
+    ///
+    /// Handles are meant to be attached to an already-final (e.g. post-compression) tree shape,
+    /// one per node, the way a caller fills in retrieval results after slicing is complete.
+    /// Attaching handles before further compression/union is still well-defined (handles of
+    /// merged nodes are unioned, like any other metadata key) but means the caller must be able
+    /// to make sense of a node naming more than one handle.
+    Handles(TinyOrderedSet<u64, 2>),
 }
 
 impl MetadataValues {
@@ -48,6 +59,7 @@ impl MetadataValues {
             MetadataValues::Integers(set) => set.len(),
             MetadataValues::Strings(set) => set.len(),
             MetadataValues::PerCoordStrings(vec) => vec.len(),
+            MetadataValues::Handles(set) => set.len(),
         }
     }
 
@@ -120,6 +132,13 @@ impl MetadataValues {
                 }
                 MetadataValues::Strings(merged)
             }
+            (MetadataValues::Handles(set_a), MetadataValues::Handles(set_b)) => {
+                let mut merged = set_a.clone();
+                for &v in set_b.iter() {
+                    merged.insert(v);
+                }
+                MetadataValues::Handles(merged)
+            }
             // Type mismatch: keep self's type and values
             (this, _) => this.clone(),
         }
@@ -161,6 +180,22 @@ impl MetadataValues {
         MetadataValues::Strings(set)
     }
 
+    /// Create a `MetadataValues` containing a single opaque handle.
+    pub fn single_handle(h: u64) -> Self {
+        let mut set = TinyOrderedSet::<u64, 2>::new();
+        set.insert(h);
+        MetadataValues::Handles(set)
+    }
+
+    /// Create a `MetadataValues` from a slice of handles.
+    pub fn from_handles(hs: &[u64]) -> Self {
+        let mut set = TinyOrderedSet::<u64, 2>::new();
+        for &h in hs {
+            set.insert(h);
+        }
+        MetadataValues::Handles(set)
+    }
+
     // -------------------------
     //  Value accessors (for assertions / iteration)
     // -------------------------
@@ -170,6 +205,22 @@ impl MetadataValues {
         match self {
             MetadataValues::Integers(set) => set.contains(&v),
             _ => false,
+        }
+    }
+
+    /// Returns `true` if this set contains the given handle.
+    pub fn contains_handle(&self, h: u64) -> bool {
+        match self {
+            MetadataValues::Handles(set) => set.contains(&h),
+            _ => false,
+        }
+    }
+
+    /// Returns the handles of this set, or `None` if this isn't a `Handles` variant.
+    pub fn as_handles(&self) -> Option<Vec<u64>> {
+        match self {
+            MetadataValues::Handles(set) => Some(set.iter().copied().collect()),
+            _ => None,
         }
     }
 
@@ -194,6 +245,7 @@ impl MetadataValues {
             MetadataValues::Empty => vec![],
             MetadataValues::Integers(set) => set.iter().map(|v| v.to_string()).collect(),
             MetadataValues::Strings(set) => set.iter().map(|v| v.to_string()).collect(),
+            MetadataValues::Handles(set) => set.iter().map(|v| v.to_string()).collect(),
             MetadataValues::PerCoordStrings(vec) => {
                 let mut seen = std::collections::HashSet::new();
                 let mut out = Vec::new();
@@ -435,5 +487,52 @@ mod tests {
         assert_eq!(MetadataValues::from_integers(&[1, 2, 3]).len(), 3);
         assert_eq!(MetadataValues::from_strings(&["a", "b"]).len(), 2);
         assert!(MetadataValues::from_integers(&[]).is_empty());
+    }
+
+    #[test]
+    fn test_metadata_values_handles_constructors_and_accessors() {
+        let single = MetadataValues::single_handle(42);
+        assert_eq!(single.len(), 1);
+        assert!(single.is_uniform());
+        assert!(single.contains_handle(42));
+        assert!(!single.contains_handle(7));
+        assert_eq!(single.as_handles(), Some(vec![42]));
+
+        let many = MetadataValues::from_handles(&[3, 1, 2, 1]);
+        assert_eq!(many.len(), 3); // deduped
+        assert_eq!(many.as_handles(), Some(vec![1, 2, 3])); // sorted
+
+        assert!(MetadataValues::from_handles(&[]).is_empty());
+        // Other variants never resolve as handles.
+        assert_eq!(MetadataValues::single_integer(1).as_handles(), None);
+    }
+
+    #[test]
+    fn test_metadata_values_handles_merge_with() {
+        let a = MetadataValues::single_handle(1);
+        let b = MetadataValues::single_handle(2);
+        let merged = a.merge_with(&b);
+        assert_eq!(merged.as_handles(), Some(vec![1, 2]));
+
+        // Merging a handle with itself doesn't duplicate it.
+        let merged_self = a.merge_with(&a);
+        assert_eq!(merged_self.as_handles(), Some(vec![1]));
+
+        // Empty merges to the other side's handles, same as other variants.
+        assert_eq!(a.merge_with(&MetadataValues::Empty).as_handles(), Some(vec![1]));
+        assert_eq!(MetadataValues::Empty.merge_with(&a).as_handles(), Some(vec![1]));
+    }
+
+    #[test]
+    fn test_metadata_handles_roundtrip_through_metadata_struct() {
+        let mut m = Metadata::new();
+        m.set("payload".to_string(), MetadataValues::single_handle(99));
+        let got = m.get("payload").unwrap();
+        assert_eq!(got.as_handles(), Some(vec![99]));
+
+        let mut other = Metadata::new();
+        other.set("payload".to_string(), MetadataValues::single_handle(100));
+        let merged = m.merge_with(&other);
+        assert_eq!(merged.get("payload").unwrap().as_handles(), Some(vec![99, 100]));
     }
 }

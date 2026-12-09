@@ -590,6 +590,47 @@ impl PyQube {
         Err(PyTypeError::new_err("contains: item must be a str, dict[str, list], or Qube"))
     }
 
+    /// Attach an opaque `u64` handle to the node identified by `path`, under metadata key
+    /// `key`. Qubed never interprets the handle's value: it only stores, compresses
+    /// (unioning with any handle(s) already on the node, e.g. from a prior union of Qubes)
+    /// and serialises it, leaving the caller to resolve it against its own side-table of
+    /// per-node payloads (e.g. retrieved results, backend indexes, tags).
+    ///
+    /// Unlike `set_metadata`, this never walks the ancestor chain to clear/consolidate:
+    /// handles are meant to be attached once a tree's shape is otherwise final.
+    pub fn set_node_handle(
+        &mut self,
+        path: Bound<'_, PyDict>,
+        key: &str,
+        handle: u64,
+    ) -> PyResult<()> {
+        let path_map = pydict_to_string_map(&path)?;
+        let node_id = find_node_by_path(&self.inner, &path_map).map_err(PyTypeError::new_err)?;
+        // Metadata may have been consolidated onto an ancestor by a previous `set_metadata`
+        // (uniform single-value metadata moves upward), so look there too, not just the node.
+        let existing = node_and_ancestors(&self.inner, node_id)
+            .into_iter()
+            .find_map(|id| self.inner.get_metadata(id, key).cloned());
+        let mv = match existing {
+            Some(mv) => mv.merge_with(&::qubed::MetadataValues::single_handle(handle)),
+            None => ::qubed::MetadataValues::single_handle(handle),
+        };
+        self.inner.set_metadata(node_id, key, mv).map_err(PyTypeError::new_err)
+    }
+
+    /// Get the handle(s) attached to the node identified by `path` under metadata key `key`.
+    ///
+    /// Walks the ancestor chain upward, like `get_metadata`. Returns a list of `int`
+    /// (empty if `key` names non-handle metadata or isn't present anywhere on the path).
+    pub fn get_node_handle(&self, path: Bound<'_, PyDict>, key: &str) -> PyResult<Vec<u64>> {
+        let path_map = pydict_to_string_map(&path)?;
+        let node_id = find_node_by_path(&self.inner, &path_map).map_err(PyTypeError::new_err)?;
+        let found = node_and_ancestors(&self.inner, node_id)
+            .into_iter()
+            .find_map(|id| self.inner.get_metadata(id, key));
+        Ok(found.and_then(|mv| mv.as_handles()).unwrap_or_default())
+    }
+
     /// Set metadata on the node identified by `path`.
     ///
     /// `path` is a dict of `{dimension: value}` pairs that uniquely identify a node.
@@ -871,6 +912,13 @@ fn metadata_values_to_pylist<'py>(
                 outer.append(inner_lst)?;
             }
             Ok(outer)
+        }
+        MetadataValues::Handles(set) => {
+            let lst = PyList::empty(py);
+            for &v in set.iter() {
+                lst.append(v)?;
+            }
+            Ok(lst)
         }
     }
 }
