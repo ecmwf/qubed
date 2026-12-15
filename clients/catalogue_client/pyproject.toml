@@ -1,0 +1,23 @@
+[project]
+name = "omnicat-catalogue-client"
+version = "0.1.0"
+description = "Minimal client for Omnicat's catalogue-navigation API (no data retrieval)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "httpx>=0.28.1",
+]
+
+[project.scripts]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+  "pytest>=8.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/omnicat_catalogue_client"]

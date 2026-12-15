@@ -245,7 +245,7 @@ fn extract_hrefs(body: &str, current_url: &str) -> Vec<String> {
                 format!("{}{}", origin, href)
             } else {
                 // relative path — resolve against current_url
-                format!("{}{}", current_url.trim_end_matches('/'), href)
+                format!("{}/{}", current_url.trim_end_matches('/'), href)
             };
             // Only follow links that extend the current URL (avoid going up).
             if absolute != current_url && absolute.starts_with(current_url) {
@@ -308,5 +308,94 @@ mod tests {
         let hrefs = extract_hrefs(html, "https://data.ecmwf.int/forecasts/20240101/");
         assert!(!hrefs.contains(&"https://data.ecmwf.int/forecasts/".to_string()));
         assert!(hrefs.contains(&"https://data.ecmwf.int/forecasts/20240101/0h/".to_string()));
+    }
+
+    #[test]
+    fn test_extract_hrefs_resolves_relative_paths() {
+        let html = r#"<a href="0h/">0h/</a>"#;
+        let hrefs = extract_hrefs(html, "https://data.ecmwf.int/forecasts/20240101/");
+        assert!(hrefs.contains(&"https://data.ecmwf.int/forecasts/20240101/0h/".to_string()));
+    }
+
+    #[test]
+    fn test_should_not_exclude_sfc_without_excluded_param() {
+        let mut r = HashMap::new();
+        r.insert("levtype".to_string(), "sfc".to_string());
+        r.insert("param".to_string(), "2t".to_string());
+        assert!(!should_exclude(&r));
+    }
+
+    #[test]
+    fn test_should_exclude_sdor_and_slor_on_sfc() {
+        for param in ["sdor", "slor"] {
+            let mut r = HashMap::new();
+            r.insert("levtype".to_string(), "sfc".to_string());
+            r.insert("param".to_string(), param.to_string());
+            assert!(should_exclude(&r), "{param} on sfc should be excluded");
+        }
+    }
+
+    // ── end-to-end crawl against a tiny local mock HTTP server ──────────────
+
+    /// A minimal blocking HTTP/1.1 server that serves a fixed set of
+    /// `path -> body` responses, enough to exercise `crawl`/`process_index`
+    /// without hitting the real ECMWF open-data endpoint.
+    struct MockServer {
+        addr: std::net::SocketAddr,
+    }
+
+    fn spawn_mock_server(routes: Vec<(&'static str, &'static str)>) -> MockServer {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let addr = listener.local_addr().unwrap();
+        let expected_requests = routes.len();
+
+        std::thread::spawn(move || {
+            for _ in 0..expected_requests {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path =
+                    req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+                let body = routes.iter().find(|(p, _)| *p == path).map(|(_, b)| *b).unwrap_or("");
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+
+        MockServer { addr }
+    }
+
+    #[test]
+    fn from_opendata_crawls_and_builds_a_qube_from_a_mock_server() {
+        let index_line_1 = r#"{"stream":"oper","type":"fc","levtype":"sfc","time":"0000","step":"0","param":"2t"}"#;
+        let index_line_2 = r#"{"stream":"oper","type":"fc","levtype":"sfc","time":"0000","step":"6","param":"2t"}"#;
+        let excluded_line = r#"{"stream":"oper","type":"em","levtype":"sfc","time":"0000","step":"0","param":"2t"}"#;
+        let index_body = format!("{index_line_1}\n{index_line_2}\n{excluded_line}\n");
+
+        let server = spawn_mock_server(vec![
+            ("/20240101/", r#"<a href="/20240101/0h/">0h/</a>"#),
+            ("/20240101/0h/", r#"<a href="/20240101/0h/ifs/">ifs/</a>"#),
+            ("/20240101/0h/ifs/", r#"<a href="/20240101/0h/ifs/data.index">data.index</a>"#),
+            ("/20240101/0h/ifs/data.index", Box::leak(index_body.into_boxed_str())),
+        ]);
+
+        let base_url = format!("http://{}/20240101/", server.addr);
+        let client = reqwest::blocking::Client::new();
+        let mut datacubes: HashMap<String, HashMap<String, HashSet<String>>> = HashMap::new();
+        crawl(&client, &base_url, "ifs", &mut datacubes).expect("crawl should succeed");
+
+        assert_eq!(datacubes.len(), 1, "both fc records share the same split key");
+        let dc = datacubes.values().next().unwrap();
+        assert_eq!(dc["type"], HashSet::from(["fc".to_string()]));
+        // The excluded "em" record's step/type must not have leaked in.
+        assert_eq!(dc["step"], HashSet::from(["0".to_string(), "6".to_string()]));
     }
 }

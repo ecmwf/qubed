@@ -1,3 +1,15 @@
+//! Adapter that builds a [`Qube`] by listing a running FDB (Fields DataBase)
+//! server via `rsfdb`'s Python-oriented Rust client.
+//!
+//! Each FDB "splitkey" metadata entry (`key=value` pairs describing one
+//! stored field) becomes one path from the root to a leaf in the resulting
+//! Qube; `/`-joined values on a single `key=v1/v2` part become that node's
+//! coordinates. The Qube is compressed once every entry has been inserted.
+//!
+//! Requires the `rsfdb-support` feature, which only enables the `#[cfg]`
+//! gates here — you must also add `rsfdb` to your own workspace (it's a
+//! private git dependency, so it's intentionally not declared in this
+//! crate's `Cargo.toml`; see that file's `rsfdb-support` comment).
 use qubed::{Coordinates, NodeIdx, Qube};
 #[cfg(feature = "rsfdb-support")]
 use rsfdb::{FDB, request::Request};
