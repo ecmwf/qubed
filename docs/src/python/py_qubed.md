@@ -91,7 +91,7 @@ for dc in original.to_datacubes():
 
 #### `Qube.from_arena_json(json_str: str | dict) -> Qube`
 
-Reconstruct a Qube from arena JSON (a flat BFS array produced by `to_arena_json`). Accepts either a JSON string or a Python dict/list.
+Reconstruct a Qube from arena JSON (a flat BFS array produced by `to_arena_json`). Accepts either a JSON string or a Python dict/list. The types recorded in the JSON (its typed keys such as `strings`, `ints` and `datetimes`) are kept, so text such as `"20230914"` saved by `to_arena_json` loads back as text, not as a date. JSON without type information is read by guessing types, and older files load as before.
 
 ```python
 import json
@@ -111,7 +111,7 @@ restored = Qube.from_json(json_str)
 
 #### `Qube.from_tree_json(input: str | dict) -> Qube`
 
-Reconstruct a Qube from tree JSON (produced by `to_tree_json`). Each node has `key`, `values`, `metadata`, and `children` fields.
+Reconstruct a Qube from tree JSON (produced by `to_tree_json`). Each node has `key`, `values`, `metadata`, and `children` fields. The type recorded in each node's `dtype` is kept, so text such as `"20230914"` saved by `to_tree_json` loads back as text, not as a date. JSON without type information is read by guessing types, and older files load as before.
 
 ```python
 tree_str = q.to_tree_json()
@@ -151,6 +151,8 @@ for node in arena:
 
 Each record: `{ "dim": "class", "coords": "od/rd", "parent": 0, "children": [1, 2] }`
 
+`from_arena_json` keeps the recorded types when the JSON is loaded again.
+
 #### `to_json() -> str`
 
 Return a nested JSON string where each node is a key-value pair using `"dim=coords"` keys:
@@ -170,6 +172,8 @@ import json
 tree = json.loads(q.to_tree_json())
 # {"key": "root", "values": {...}, "metadata": {}, "children": [...]}
 ```
+
+`from_tree_json` keeps the types recorded in `dtype` when the JSON is loaded again.
 
 #### `to_datacubes() -> list[dict]`
 
@@ -397,6 +401,8 @@ Wrap the entire Qube tree under one or more new outer dimensions.  Each key
 in `dimension` becomes a new dimension name; the associated list supplies its
 coordinate values.
 
+Values follow the same rule as `Qube.from_datacube` (see that section): list items are kept as given, so `{"param": ["130"]}` stores the text `"130"`, not the number 130, while a string such as `"1/2/3"` still gives numbers.
+
 Dimensions are applied in dict insertion order.  The **last** entry in the
 dict becomes the outermost dimension of the resulting tree.  The operation
 mutates the Qube in place.
@@ -443,7 +449,8 @@ assert q.dimensions() == set()
 #### `coxpand(axis: str | list[str], dimension: dict[str, list]) -> None`
 
 Collapse one or more dimensions and then expand with new ones in a single
-call.  Equivalent to `collapse(axis)` followed by `expand(dimension)`.
+call.  Equivalent to `collapse(axis)` followed by `expand(dimension)`, so the
+new values are converted as in `expand`, using the `Qube.from_datacube` rule.
 
 Useful for replacing a dimension with a different one while preserving the
 rest of the structure.

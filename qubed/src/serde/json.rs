@@ -263,12 +263,16 @@ impl Qube {
             // Floats) rather than always producing a Mixed variant. If the
             // coords object contains a single typed key (e.g. `ints`,
             // `strings`, `floats`) we'll pass the underlying array/string to
-            // `from_json_value`. If it contains multiple keys we pass the
-            // whole object to obtain a `Mixed` coordinates value.
+            // `from_json_value_typed` together with the type that key records.
+            // If it contains multiple keys we pass the whole object to obtain
+            // a `Mixed` coordinates value. Coords without a typed key (a bare
+            // array or string) have no recorded type and are guessed.
             let coords_parsed = {
                 use serde_json::Value;
 
-                // Build a Value suitable for Coordinates::from_json_value
+                // Build a Value suitable for Coordinates::from_json_value_typed,
+                // and the type recorded by the key it came from.
+                let mut dtype: Option<&str> = None;
                 let coords_for_parse: Value = match coords_value {
                     Value::Object(map) => {
                         // Detect typed keys
@@ -292,31 +296,36 @@ impl Qube {
                         .count();
 
                         if has_ints_text && typed_key_count == 1 {
-                            // textual integer representation -> parse as string
+                            // textual integer representation (range) -> integers
+                            dtype = Some("int64");
                             map.get("ints_text").cloned().unwrap_or(Value::Null)
                         } else if has_ints && typed_key_count == 1 {
-                            // ints as native array -> pass array so `from_json_value`
-                            // returns `Coordinates::Integers` where possible
+                            dtype = Some("int64");
                             map.get("ints").cloned().unwrap_or(Value::Null)
                         } else if has_strings && typed_key_count == 1 {
+                            dtype = Some("str");
                             map.get("strings").cloned().unwrap_or(Value::Null)
                         } else if has_floats && typed_key_count == 1 {
+                            dtype = Some("float64");
                             map.get("floats").cloned().unwrap_or(Value::Null)
                         } else if has_datetimes && typed_key_count == 1 {
+                            dtype = Some("datetime");
                             map.get("datetimes").cloned().unwrap_or(Value::Null)
                         } else if has_datetimes_range && typed_key_count == 1 {
-                            // datetime range stored as textual string — parse via from_string
+                            // datetime range stored as the machine range text
+                            dtype = Some("datetime");
                             map.get("datetimes_range").cloned().unwrap_or(Value::Null)
                         } else {
                             // Mixed or unknown: pass the whole object so
-                            // `from_json_value` can create a MixedCoordinates
+                            // `from_json_value_typed` can create a MixedCoordinates
+                            dtype = Some("mixed");
                             Value::Object(map.clone())
                         }
                     }
                     other => other.clone(),
                 };
 
-                Coordinates::from_json_value(&coords_for_parse)?
+                Coordinates::from_json_value_typed(&coords_for_parse, dtype)?
             };
             let created = if i == 0 {
                 // first entry corresponds to root; update root coords if provided
@@ -537,7 +546,11 @@ fn parse_tree_node(qube: &mut Qube, parent: NodeIdx, value: &Value) -> Result<()
         let values_array =
             values_obj.get("values").ok_or("Missing 'values' array in values object")?;
 
-        let coords = Coordinates::from_json_value(values_array)?;
+        // Use the recorded dtype (when the node is an enum, or has no type) so that text
+        // saved as text is not guessed into dates or numbers. Without a dtype, guess.
+        let is_enum = values_obj.get("type").and_then(|v| v.as_str()).is_none_or(|t| t == "enum");
+        let dtype = values_obj.get("dtype").and_then(|v| v.as_str()).filter(|_| is_enum);
+        let coords = Coordinates::from_json_value_typed(values_array, dtype)?;
 
         let child_node = qube.get_or_create_child(key, parent, Some(coords))?;
         parse_tree_node(qube, child_node, child_value)?;

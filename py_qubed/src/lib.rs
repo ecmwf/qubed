@@ -410,6 +410,12 @@ impl PyQube {
     /// object (unlike the Python-reference implementation which follows an
     /// immutable style).
     ///
+    /// Values are converted exactly as in `from_datacube`: list items are kept as
+    /// given (ints and floats stay numbers, anything else becomes its `str()` text),
+    /// and a single value is stored like a one-item list, except a single string in
+    /// the ``"/"`` mini-language or in a range form written by `to_datacubes()`,
+    /// which is parsed.
+    ///
     /// ```python
     /// q = Qube.from_datacube({"param": "2t/tp", "time": "0/1/2"}, ["param", "time"])
     /// q.expand({"ensemble": ["ens1", "ens2"]})
@@ -423,15 +429,7 @@ impl PyQube {
                 .extract()
                 .map_err(|_| PyTypeError::new_err("expand: dimension keys must be strings"))?;
 
-            let coords = if v.is_instance_of::<PyList>() {
-                let lst = v.cast::<PyList>().map_err(|e| PyTypeError::new_err(e.to_string()))?;
-                let joined = join_pylist_as_path(lst)?;
-                Coordinates::from_string(&joined)
-            } else {
-                let py_str = v.str()?;
-                let s: String = py_str.extract()?;
-                Coordinates::from_string(&s)
-            };
+            let coords = pyvalue_to_coords(&v)?;
 
             self.inner.expand(&key, coords).map_err(PyTypeError::new_err)?;
         }
@@ -958,30 +956,29 @@ fn pydict_to_datacube(datacube: Bound<'_, PyDict>) -> PyResult<(Datacube, Vec<St
         let key: String =
             k.extract().map_err(|_| PyTypeError::new_err("datacube keys must be strings"))?;
         key_order.push(key.clone());
-        let coords = if v.is_instance_of::<PyList>() {
-            let lst = v.cast::<PyList>().map_err(|e| PyTypeError::new_err(e.to_string()))?;
-            pylist_to_coords(lst)?
-        } else {
-            // A single string in the "/" mini-language or in a range form written by
-            // `to_datacubes()` is parsed; any other single value is stored like a one-item list.
-            let text: Option<String> = if v.is_instance_of::<PyString>() {
-                let s: String = v.extract()?;
-                (s.contains('/') || Coordinates::is_range_text(&s)).then_some(s)
-            } else {
-                None
-            };
-            match text {
-                Some(s) => Coordinates::from_string(&s),
-                None => {
-                    let mut coords = Coordinates::new();
-                    append_pyitem(&mut coords, &v)?;
-                    coords
-                }
-            }
-        };
-        dc.add_coordinate(&key, coords);
+        dc.add_coordinate(&key, pyvalue_to_coords(&v)?);
     }
     Ok((dc, key_order))
+}
+
+/// Convert the value of one dimension (as given to `from_datacube`, `expand`, ...) to
+/// Coordinates. A list keeps its items as given (see `append_pyitem`). A single value is
+/// stored like a one-item list, except a single string in the "/" mini-language or in a range
+/// form written by `to_datacubes()`, which is parsed by `Coordinates::from_string`.
+fn pyvalue_to_coords(v: &Bound<'_, PyAny>) -> PyResult<Coordinates> {
+    if v.is_instance_of::<PyList>() {
+        let lst = v.cast::<PyList>().map_err(|e| PyTypeError::new_err(e.to_string()))?;
+        return pylist_to_coords(lst);
+    }
+    if v.is_instance_of::<PyString>() {
+        let s: String = v.extract()?;
+        if s.contains('/') || Coordinates::is_range_text(&s) {
+            return Ok(Coordinates::from_string(&s));
+        }
+    }
+    let mut coords = Coordinates::new();
+    append_pyitem(&mut coords, v)?;
+    Ok(coords)
 }
 
 /// Append one Python value to `coords`: ints and floats keep their type (a bool is an int),

@@ -1328,7 +1328,157 @@ impl Coordinates {
     }
 
     /// Deserialize coordinates from a serde_json::Value produced by `to_json_value`.
+    ///
+    /// No type is recorded here, so the types are guessed from the values: integer arrays
+    /// give Integers, arrays with a float give Floats, and string arrays give DateTimes when
+    /// every string parses as a date and Strings otherwise. Use `from_json_value_typed` when
+    /// the JSON records the type.
     pub fn from_json_value(value: &serde_json::Value) -> Result<Coordinates, String> {
+        Self::from_json_value_typed(value, None)
+    }
+
+    /// Deserialize coordinates from a serde_json::Value produced by `to_json_value`, using the
+    /// recorded type `dtype` (one of "str", "int64", "float64", "datetime" or "mixed", as
+    /// written by `to_tree_json`) when it is given.
+    ///
+    /// With a known `dtype` the values are read as that type and nothing is guessed: "str"
+    /// keeps text as text, "datetime" accepts `YYYYMMDD`, `YYYYMMDDTHHMM`, ISO text and the
+    /// machine range form, "int64" also accepts the integer range text. If the value does not
+    /// fit the recorded type, or `dtype` is `None` or unknown, the types are guessed as in
+    /// `from_json_value`.
+    pub fn from_json_value_typed(
+        value: &serde_json::Value,
+        dtype: Option<&str>,
+    ) -> Result<Coordinates, String> {
+        if let Some(coords) = dtype.and_then(|d| Self::from_json_value_as(value, d)) {
+            return Ok(coords);
+        }
+        Self::guess_from_json_value(value)
+    }
+
+    /// Read `value` as the recorded type `dtype`. Returns `None` if the value does not fit it.
+    fn from_json_value_as(value: &serde_json::Value, dtype: &str) -> Option<Coordinates> {
+        use serde_json::Value;
+
+        match (dtype, value) {
+            (_, Value::Null) => Some(Coordinates::Empty),
+            (_, Value::Array(arr)) if arr.is_empty() => Some(Coordinates::Empty),
+            ("str", Value::Array(arr)) => {
+                let mut sc = strings::StringCoordinates::default();
+                for v in arr.iter() {
+                    sc.append(v.as_str()?.to_string());
+                }
+                Some(Coordinates::Strings(sc))
+            }
+            ("str", Value::String(s)) => {
+                let mut sc = strings::StringCoordinates::default();
+                sc.append(s.to_string());
+                Some(Coordinates::Strings(sc))
+            }
+            ("int64", Value::Array(arr)) => {
+                let mut coords = integers::IntegerCoordinates::default();
+                for v in arr.iter() {
+                    coords.append(v.as_i64()? as i32);
+                }
+                Some(Coordinates::Integers(coords))
+            }
+            ("int64", Value::String(s)) => match Coordinates::from_string(s) {
+                coords @ Coordinates::Integers(_) => Some(coords),
+                _ => None,
+            },
+            ("float64", Value::Array(arr)) => {
+                let mut coords = floats::FloatCoordinates::default();
+                if let floats::FloatCoordinates::List(list) = &mut coords {
+                    for v in arr.iter() {
+                        match v {
+                            Value::Number(n) => list.push(n.as_f64()?),
+                            _ => return None,
+                        }
+                    }
+                }
+                Some(Coordinates::Floats(coords))
+            }
+            ("datetime", Value::Array(arr)) => {
+                let mut dts = datetime::DateTimeCoordinates::default();
+                for v in arr.iter() {
+                    dts.append(datetime::DateTimeCoordinates::parse_from_str(v.as_str()?)?);
+                }
+                Some(Coordinates::DateTimes(dts))
+            }
+            ("datetime", Value::String(s)) => {
+                if let Some(ranges) = datetime::DateTimeCoordinates::parse_range_from_str(s) {
+                    return Some(Coordinates::DateTimes(ranges));
+                }
+                match Coordinates::from_string(s) {
+                    coords @ Coordinates::DateTimes(_) => Some(coords),
+                    _ => None,
+                }
+            }
+            ("mixed", Value::Object(map)) => Some(Self::mixed_from_json_map(map)),
+            _ => None,
+        }
+    }
+
+    /// Build `Mixed` coordinates from an object with the per-type keys `ints`, `floats`,
+    /// `strings` and `datetimes`, as written by `to_json_value`.
+    fn mixed_from_json_map(map: &serde_json::Map<String, serde_json::Value>) -> Coordinates {
+        use serde_json::Value;
+
+        let mut mixed = MixedCoordinates::default();
+
+        if let Some(Value::Array(arr)) = map.get("ints") {
+            for val in arr.iter() {
+                if let Value::Number(n) = val {
+                    if let Some(i) = n.as_i64() {
+                        mixed.integers.append(i as i32);
+                    }
+                }
+            }
+        }
+
+        if let Some(Value::Array(arr)) = map.get("floats") {
+            if let floats::FloatCoordinates::List(list) = &mut mixed.floats {
+                for val in arr.iter() {
+                    if let Value::Number(n) = val {
+                        if let Some(f) = n.as_f64() {
+                            list.push(f);
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(Value::Array(arr)) = map.get("strings") {
+            for val in arr.iter() {
+                if let Value::String(s) = val {
+                    mixed.strings.append(s.to_string());
+                }
+            }
+        }
+
+        match map.get("datetimes") {
+            Some(Value::Array(arr)) => {
+                for val in arr.iter() {
+                    if let Some(dt) =
+                        val.as_str().and_then(datetime::DateTimeCoordinates::parse_from_str)
+                    {
+                        mixed.datetimes.append(dt);
+                    }
+                }
+            }
+            Some(Value::String(s)) => {
+                if let Some(ranges) = datetime::DateTimeCoordinates::parse_range_from_str(s) {
+                    mixed.datetimes = ranges;
+                }
+            }
+            _ => {}
+        }
+
+        Coordinates::Mixed(Box::new(mixed))
+    }
+
+    /// Deserialize coordinates without a recorded type, guessing it from the values.
+    fn guess_from_json_value(value: &serde_json::Value) -> Result<Coordinates, String> {
         use serde_json::Value;
 
         match value {
@@ -1411,47 +1561,7 @@ impl Coordinates {
 
                 Err("Could not determine coord array element types".to_string())
             }
-            Value::Object(map) => {
-                let mut mixed = MixedCoordinates::default();
-
-                if let Some(v) = map.get("ints") {
-                    if let Value::Array(arr) = v {
-                        for val in arr.iter() {
-                            if let Value::Number(n) = val {
-                                if let Some(i) = n.as_i64() {
-                                    mixed.integers.append(i as i32);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if let Some(v) = map.get("floats") {
-                    if let Value::Array(arr) = v {
-                        if let floats::FloatCoordinates::List(list) = &mut mixed.floats {
-                            for val in arr.iter() {
-                                if let Value::Number(n) = val {
-                                    if let Some(f) = n.as_f64() {
-                                        list.push(f);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if let Some(v) = map.get("strings") {
-                    if let Value::Array(arr) = v {
-                        for val in arr.iter() {
-                            if let Value::String(s) = val {
-                                mixed.strings.append(s.to_string());
-                            }
-                        }
-                    }
-                }
-
-                Ok(Coordinates::Mixed(Box::new(mixed)))
-            }
+            Value::Object(map) => Ok(Self::mixed_from_json_map(map)),
             Value::Null => Ok(Coordinates::Empty),
             Value::String(s) => Ok(Coordinates::from_string(s)),
             _ => Err("Unsupported coords JSON value".to_string()),
