@@ -525,6 +525,24 @@ selected = q.select({"class": [1], "param": [1, 2]})
 selected = q.select({"class": [1], "param": [1, 2]}, "strict")
 ```
 
+##### Values of a different type
+
+`select` guesses the type of each requested value: `"167"` is read as the number 167 and `"20240101"` as a date. `Qube.from_datacube` keeps the items of a list as given, so `{"param": ["167", "168"]}` stores the texts `"167"` and `"168"`. When the requested type differs from the stored type, `select` reads each stored text value the same way and compares the results. The result contains the stored values unchanged.
+
+```python
+q = qubed.Qube.from_datacube({"param": ["167", "168"]})
+
+# All three requests find the stored text "167".
+q.select({"param": "167"})
+q.select({"param": 167})
+q.select({"param": ["167"]})
+
+q.select({"param": 167}).all_unique_dim_coords()
+# {'param': ['167']}   (the text "167", not the number)
+```
+
+Text with a leading zero, such as `"0001"`, is read as text, so it is not matched by the number 1. Values that contain `/` cannot be selected, because `/` separates values in a request.
+
 ##### Strict selection
 
 Use strict mode when every requested value must exist in the qube, for example to validate a user request before acting on it. It succeeds when **each requested value is found in at least one branch** that the selection reaches. A value doesn't have to appear in every branch.
