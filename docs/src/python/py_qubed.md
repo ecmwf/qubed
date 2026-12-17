@@ -53,14 +53,21 @@ q = Qube.from_ascii("""root
 
 #### `Qube.from_datacube(datacube: dict, order: list[str] | None = None) -> Qube`
 
-Build a Qube from a flat datacube dictionary. Each key is a dimension name and each value is a coordinate string (use `/` to specify multiple values for a dimension, e.g. `"1/2/3"`), an integer, a float, or a list of values.
+Build a Qube from a flat datacube dictionary. Each key is a dimension name and each value is a string, an integer, a float, or a list of values.
+
+A single value is stored as given, exactly like a one-item list: text stays text (`"130"`, `"20230914"` and `"0001"` are all kept as text), an int or float stays a number, and any other object (e.g. a `datetime`) is stored as its `str()` text. There are two exceptions:
+
+- A string containing `/` uses the mini-language: it is split on `/` and the type of each value is guessed, so `"1/2/3"` gives the numbers 1, 2 and 3, and `"a/to/b/by/n"` gives a range.
+- The range text that `to_datacubes()` writes (e.g. `"0:6:24"`, or a datetime range text) is read back as a range.
 
 The optional `order` list controls the nesting order of dimensions in the resulting tree -- dimensions listed first become shallower levels. Any dimensions not in `order` are appended at deeper levels in sorted order. When `order` is `None`, all dimensions are sorted alphabetically.
 
-This is the inverse of `to_datacubes()`: a single dict from that list can be passed back here to reconstruct a single-branch Qube.
+This is the inverse of `to_datacubes()`: a single dict from that list can be passed back here to reconstruct a single-branch Qube. The rebuilt Qube has the same identifiers, except that listed dates, which `to_datacubes()` returns as text like `"20230914T0000"`, come back as text, not dates.
+
+`append_datacube` and `prepend` follow the same rule for single values.
 
 ```python
-# Single identifier
+# Single identifier (values are stored as text, as given)
 q = Qube.from_datacube({"class": "od", "expver": "0001", "param": "1"}, ["class", "expver", "param"])
 print(q)
 # root
@@ -68,7 +75,10 @@ print(q)
 #     └── expver=0001
 #         └── param=1
 
-# Multiple values on a dimension
+# A single value stays text; a string with "/" is split and guessed
+q = Qube.from_datacube({"class": "od", "param": "130"}, ["class", "param"])
+print(q.all_unique_dim_coords())
+# {'class': ['od'], 'param': ['130']}
 q = Qube.from_datacube({"class": "od", "param": "1/2/3"}, ["class", "param"])
 print(q.all_unique_dim_coords())
 # {'class': ['od'], 'param': [1, 2, 3]}

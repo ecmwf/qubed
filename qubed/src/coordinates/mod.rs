@@ -138,6 +138,15 @@ impl Coordinates {
         coords
     }
 
+    /// Returns `true` if `s` is in a range form that `to_json_value` writes for a RangeSet:
+    /// the integer form `start:step:end` (parts joined by `/`) or the machine datetime
+    /// range form `start:<secs>s:end` (parts joined by `/`). Uses the same parsers as
+    /// `from_string`.
+    pub fn is_range_text(s: &str) -> bool {
+        datetime::DateTimeCoordinates::parse_range_from_str(s).is_some()
+            || (looks_like_integer_rangeset(s) && parse_integer_rangeset_str(s).is_some())
+    }
+
     pub fn to_string(&self) -> String {
         match self {
             Coordinates::Empty => "".to_string(),
@@ -1468,6 +1477,27 @@ mod tests {
             c.append(v.to_string());
         }
         c
+    }
+
+    #[test]
+    fn is_range_text_matches_written_range_forms() {
+        // Integer range text as written by to_json_value.
+        let int_range = Coordinates::from_string("0/to/24/by/6");
+        let int_text = int_range.to_string();
+        assert_eq!(int_text, "0:6:24");
+        assert!(Coordinates::is_range_text(&int_text));
+        assert!(Coordinates::is_range_text("0:6:24/30:1:40"));
+
+        // Datetime range text as written by to_json_value.
+        let dt_range = Coordinates::from_string("20200101/to/20200110");
+        let dt_text = dt_range.to_string();
+        assert!(Coordinates::is_range_text(&dt_text), "{dt_text}");
+        assert!(Coordinates::is_range_text("2020-01-01T00:00:00:86400s:2020-01-10T00:00:00"));
+
+        // Everything else is not range text.
+        for s in ["", "130", "0001", "12:00", "1|2", "1/2/3", "0/to/24/by/6", "20230914", "a:b:c"] {
+            assert!(!Coordinates::is_range_text(s), "{s:?}");
+        }
     }
 
     // ---- Integers ∩ Integers ------------------------------------------------
