@@ -62,9 +62,10 @@ let q = Qube::from_json(json!({
 | `check_if_new_child` | `fn check_if_new_child(&mut self, key: &str, parent_id: NodeIdx, coordinates: Option<Coordinates>) -> Result<bool, String>` | Return `true` if no child with the given dimension+coordinates exists yet. |
 | `remove_node` | `fn remove_node(&mut self, id: NodeIdx) -> Result<(), String>` | Remove a node and all its descendants |
 | `append` | `fn append(&mut self, other: &mut Qube)` | Union: merge `other` into `self`, compress, then clear `other`. Equivalent to `append_opts(other, false)`. |
-| `append_opts` | `fn append_opts(&mut self, other: &mut Qube, reordering: bool)` | Like `append`, but with explicit control over `reordering`. See below. |
+| `append_opts` | `fn append_opts(&mut self, other: &mut Qube, reordering: bool) -> Result<(), String>` | Like `append`, but with explicit control over `reordering`. Returns `Err` only when `reordering` is `true` and `other` cannot be reordered. See below. |
 | `append_many` | `fn append_many(&mut self, others: &mut Vec<Qube>)` | Merge many Qubes with periodic compression (every 500). Equivalent to `append_many_opts(others, false)`. |
-| `append_many_opts` | `fn append_many_opts(&mut self, others: &mut Vec<Qube>, reordering: bool)` | Like `append_many`, but with explicit control over `reordering`. |
+| `append_many_opts` | `fn append_many_opts(&mut self, others: &mut Vec<Qube>, reordering: bool) -> Result<(), String>` | Like `append_many`, but with explicit control over `reordering`. If any `other` fails, nothing is changed. |
+| `reorder` | `fn reorder(&self, order: &[&str]) -> Result<Qube, String>` | Return a new Qube whose branches follow `order`. See below. |
 | `append_datacube` | `fn append_datacube(&mut self, dc: Datacube, order: Option<&[String]>, accept_existing_order: bool)` | Append a single Datacube |
 | `drop` | `fn drop<I>(&mut self, to_drop: I) -> Result<(), String>` | Remove one or more dimensions, re-parenting their children, then compress |
 | `squeeze` | `fn squeeze(&mut self) -> Result<(), String>` | Drop every dimension whose union of values has length 1 |
@@ -96,22 +97,65 @@ a.append(&mut b);
 **The `reordering` flag:**
 
 `append`/`append_many` match dimensions between the two Qubes purely by their raw interner ID
-(`reordering=false`, the default/fast path). This is correct and efficient as long as both Qubes
-were built with the same dimension ordering (e.g. constructed with the same `order` passed to
-`from_datacube`), but it can silently fail to unify same-named dimensions — or in pathological
-cases cross-match unrelated dimensions that happen to share the same interner ID — if the two
-Qubes interned their dimension names in a different order.
+(`reordering=false`, the default/fast path). Levels are not moved. This is correct and efficient
+as long as both Qubes were built with the same dimension ordering (e.g. constructed with the same
+`order` passed to `from_datacube`), but it can silently fail to unify same-named dimensions — or in
+pathological cases cross-match unrelated dimensions that happen to share the same interner ID — if
+the two Qubes interned their dimension names in a different order, and it keeps branches with
+different level orders apart.
 
-Use `append_opts`/`append_many_opts` with `reordering=true` to opt in to safe, name-based
-dimension matching: a translation map from `other`'s dimension IDs to `self`'s dimension IDs
-(matched by name) is built before merging, at a small extra up-front cost.
+Use `append_opts`/`append_many_opts` with `reordering=true` to opt in to name-based matching with
+level reordering:
+
+- Dimensions are matched by name.
+- The levels of `other` are first moved into the order of `self`. Each branch of `other` follows
+  the level order of a branch of `self` with exactly the same set of dimensions (the first one in
+  depth-first order if there are several). Otherwise it follows the order in which dimensions are
+  first seen in `self`, with dimensions that `self` lacks placed after, in `other`'s own order.
+- The Qubes are then merged as usual. `self` is not reordered.
+- The call returns `Err` if a level of `other` that has to move carries per-coordinate metadata,
+  if any branch of `self` or `other` has a repeated dimension, or if `other` holds the same
+  identifier more than once (in any level order, including a partial overlap). The
+  duplicate-identifier check only runs when levels have to be moved: an `other` already in the
+  target order is merged as it is, without the check. Metadata with a single value per key is
+  kept and moves with the data. The rebuilt `other` can be less compressed where sibling
+  branches carry different metadata.
+- `append_many_opts` reorders all `others` before merging any, so if one fails, `self` and the
+  `others` are left unchanged.
 
 ```rust
-let mut a = Qube::from_datacube(&dc_a, Some(&["a".into(), "b".into(), "c".into()]));
-let mut b = Qube::from_datacube(&dc_b, Some(&["c".into(), "b".into(), "a".into()]));
-// a and b interned their dimensions in different orders, so use reordering=true
-// to guarantee dimensions are matched by name rather than by raw interner id.
-a.append_opts(&mut b, true);
+let mut a = Qube::from_datacube(&dc_a, Some(&["class".into(), "type".into(), "step".into()]));
+let mut b = Qube::from_datacube(&dc_b, Some(&["step".into(), "type".into(), "class".into()]));
+// b's levels are moved into a's order (class/type/step) before merging,
+// so the result is a single branch.
+a.append_opts(&mut b, true)?;
+```
+
+`append_many_opts` works the same way:
+
+```rust
+let mut others = vec![b, c];
+a.append_many_opts(&mut others, true).unwrap();
+```
+
+`append_opts` and `append_many_opts` previously returned `()`; callers must now handle the
+`Result`. `append` and `append_many` keep their signatures.
+
+**Example — reorder:**
+
+`Qube::reorder` returns a new Qube in which each branch's levels follow `order`. Dimensions not
+in `order` come after the listed ones, in their existing relative order. The original Qube is
+unchanged. The same errors as for `reordering=true` apply (per-coordinate metadata on a level that
+has to move, repeated dimension on a branch, the same identifier held more than once). The
+duplicate-identifier check only runs when levels have to be moved: a Qube already in the
+requested order is returned as it is, without the check. The result can be less compressed where
+sibling branches carry different metadata. It is useful to put Qubes into a chosen order before
+merging.
+
+```rust
+let q = Qube::from_ascii("root\n└── step=6\n    └── type=pf\n        └── class=od").unwrap();
+let r = q.reorder(&["class", "type", "step"]).unwrap();
+// r: root -> class=od -> type=pf -> step=6; q is unchanged
 ```
 
 **Example — drop:**

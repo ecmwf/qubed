@@ -1,5 +1,6 @@
 use crate::metadata::Metadata;
 use crate::qube::Dimension;
+use crate::reorder::ReorderTargets;
 use crate::{NodeIdx, Qube};
 use std::collections::HashMap;
 
@@ -262,18 +263,88 @@ impl Qube {
     /// `order` passed to [`Qube::from_datacube`]), but it can silently fail to unify same-named
     /// dimensions if the two Qubes interned their dimension names in different orders.
     ///
-    /// If `reordering` is `true`, a translation map from `other`'s dimension IDs to `self`'s
-    /// dimension IDs (matched by name) is built before merging, so dimensions are always matched
-    /// by name regardless of interning order. This is safer when merging Qubes built
-    /// independently (e.g. from different sources, or with different `order`s), but has some
-    /// extra up-front cost to build the translation map.
+    /// If `reordering` is `true`, `other` is first rebuilt so that each of its branches follows
+    /// the level order of `self`, and dimensions are then matched by name. The target order of
+    /// a branch of `other` is the level order of the first branch of `self` (depth-first) with
+    /// exactly the same set of dimensions. If `self` has no such branch, it is the order in
+    /// which `self` first meets its dimensions, with the dimensions `self` lacks after them in
+    /// the order `other` has them. Branches of `other` that already follow their target order
+    /// are not rebuilt. This is what lets `append` put `class/type/step` and `step/type/class`
+    /// into one branch. An empty `self` is not reordered: `other` is copied as it is.
+    ///
+    /// With `reordering` set, `append` returns an error, and leaves both qubes unchanged, if a
+    /// branch of `self` or `other` has the same dimension more than once, if a level of
+    /// `other` that has to move carries per-coordinate metadata (see [`Qube::reorder`]), or if
+    /// `other` holds the same identifier more than once. The duplicate-identifier check only
+    /// runs when levels of `other` have to be moved; an `other` already in its target order is
+    /// merged as it is, without the check. It is always `Ok` when `reordering` is `false`,
+    /// which is what this method uses.
     pub fn append(&mut self, other: &mut Qube) {
-        self.append_opts(other, false);
+        self.append_opts(other, false).expect("append without reordering cannot fail");
     }
 
     /// Like [`Qube::append`], but with explicit control over the `reordering` flag. See
     /// [`Qube::append`] for details on what `reordering` controls.
-    pub fn append_opts(&mut self, other: &mut Qube, reordering: bool) {
+    ///
+    /// Returns an error only when `reordering` is `true` (see [`Qube::append`]): for a repeated
+    /// dimension, per-coordinate metadata on a level that has to move, or, when levels have to
+    /// move, a duplicate identifier in `other`. In that case neither `self` nor `other` has been
+    /// changed.
+    pub fn append_opts(&mut self, other: &mut Qube, reordering: bool) -> Result<(), String> {
+        if reordering {
+            let targets = ReorderTargets::from_qube(self)?;
+            if let Some(mut reordered) = other.reorder_opt(|branch| targets.order_for(branch))? {
+                self.merge_prepared(&mut reordered, true);
+                *other = Qube::new();
+                return Ok(());
+            }
+        }
+        self.merge_prepared(other, reordering);
+        Ok(())
+    }
+
+    /// Reorders each of `others` into the level order of `self`, as `append_opts` with
+    /// `reordering` does, without changing `self` or any of `others`.
+    ///
+    /// The result has one entry per qube in `others`: `Some(qube)` is the rebuilt qube and
+    /// `None` means it already follows its target order. The target orders are taken from
+    /// `self` and extended, in order, with the dimension sequences of each earlier qube of
+    /// `others` (after it was reordered), so a later qube is reordered to match an earlier
+    /// one when `self` has no matching branch. With an empty `self`, the first qube is not
+    /// reordered and sets the targets. Pass each entry to [`Qube::append_reordered`].
+    ///
+    /// Returns an error if a branch of `self` or of any qube of `others` has a repeated
+    /// dimension, or if a level that has to move carries per-coordinate metadata. A qube of
+    /// `others` that has to be rebuilt is also checked for duplicate identifiers (the same
+    /// identifier on two branches); one already in its target order is not checked.
+    pub fn reorder_for_append(&self, others: &[&Qube]) -> Result<Vec<Option<Qube>>, String> {
+        let mut targets = ReorderTargets::from_qube(self)?;
+        let mut staged = Vec::with_capacity(others.len());
+        for (i, other) in others.iter().enumerate() {
+            let reordered = other
+                .reorder_opt(|branch| targets.order_for(branch))
+                .map_err(|e| format!("Cannot append qube {i}: {e}"))?;
+            if i + 1 < others.len() {
+                let sequences = reordered.as_ref().unwrap_or(other).leaf_dimension_sequences();
+                targets.extend_with(&sequences);
+            }
+            staged.push(reordered);
+        }
+        Ok(staged)
+    }
+
+    /// Merges a qube that has already been put in the level order of `self`, like the
+    /// `reordering` path of [`Qube::append_opts`], without reordering it again. `other` is
+    /// cleared. Use it with the output of [`Qube::reorder_for_append`] (an entry that is
+    /// `None` stands for the original qube).
+    pub fn append_reordered(&mut self, other: &mut Qube) {
+        self.merge_prepared(other, true);
+    }
+
+    /// The merge shared by the append methods: merges `other` into `self`, compresses, and
+    /// clears `other`. With `reordering`, dimensions are matched by name; `other` is not
+    /// reordered here.
+    fn merge_prepared(&mut self, other: &mut Qube, reordering: bool) {
         // This method starts at the root of both Qubes and recursively merges their nodes.
         // After the union, the tree is compressed to remove duplicates and empty nodes.
 
@@ -315,14 +386,35 @@ impl Qube {
     /// Performs a union operation between many Qubes. See [`Qube::append`] for details on what
     /// `reordering` controls.
     pub fn append_many(&mut self, others: &mut Vec<Qube>) {
-        self.append_many_opts(others, false);
+        self.append_many_opts(others, false).expect("append_many without reordering cannot fail");
     }
 
     /// Like [`Qube::append_many`], but with explicit control over the `reordering` flag. See
     /// [`Qube::append`] for details on what `reordering` controls.
-    pub fn append_many_opts(&mut self, others: &mut Vec<Qube>, reordering: bool) {
+    ///
+    /// With `reordering` set, every qube in `others` is checked and reordered first (see
+    /// [`Qube::reorder_for_append`] for the target orders), and nothing is merged until all of
+    /// them have succeeded. If one fails, the error is returned and neither `self` nor any
+    /// qube of `others` has been changed. The errors are those of [`Qube::append`], including
+    /// the duplicate-identifier error, which is only raised for a qube whose levels have to
+    /// move. A qube that had to be reordered is merged as a rebuilt copy, so the original is
+    /// left as it was.
+    pub fn append_many_opts(
+        &mut self,
+        others: &mut Vec<Qube>,
+        reordering: bool,
+    ) -> Result<(), String> {
+        let mut staged: Vec<Option<Qube>> = if reordering {
+            let refs: Vec<&Qube> = others.iter().collect();
+            self.reorder_for_append(&refs)?
+        } else {
+            Vec::new()
+        };
+
         let others_len = others.len();
         for (i, other) in others.iter_mut().enumerate() {
+            let mut reordered = staged.get_mut(i).and_then(Option::take);
+            let other: &mut Qube = reordered.as_mut().unwrap_or(other);
             let self_root_id = self.root();
             let other_root_id = other.root();
 
@@ -346,6 +438,7 @@ impl Qube {
         // Final compression after all unions are complete
         self.compress();
         self.deduplicate_metadata();
+        Ok(())
     }
 }
 
@@ -379,7 +472,7 @@ mod tests {
 
         // Must not panic, and with reordering=true the `a` branches must be merged together
         // (matched by name) rather than kept as separate siblings.
-        q1.append_opts(&mut q2, true);
+        q1.append_opts(&mut q2, true).unwrap();
 
         let ascii = q1.to_ascii();
         assert!(ascii.contains("a=1") || ascii.contains("a=2"), "a values lost: {ascii}");
@@ -437,7 +530,7 @@ mod tests {
             Qube::from_datacube(&dc(&[("b", "z"), ("a", "3")]), None),
         ];
 
-        base.append_many_opts(&mut others, true);
+        base.append_many_opts(&mut others, true).unwrap();
 
         let coords = base.all_unique_dim_coords();
         let a_values: std::collections::BTreeSet<String> =

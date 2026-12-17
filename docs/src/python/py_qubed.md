@@ -191,20 +191,42 @@ print(a)
 By default (`reordering=False`), dimensions in `self` and `other` are matched by their raw
 internal interner ID. This is fast and correct as long as both Qubes were built with a
 consistent dimension ordering (e.g. the same `order` passed to `from_datacube`/`from_ascii`
-construction).
+construction). Levels are never moved in this mode.
 
-If the two Qubes may have interned their dimension names in a different order — for example
-because they were built independently from different sources — pass `reordering=True`. This
-builds a name-based translation map before merging so that same-named dimensions are always
-matched correctly, regardless of interning order. This is safer but has a small extra up-front
-cost to build the translation map.
+If the two Qubes may have their dimensions in a different order — for example because they were
+built independently from different sources — pass `reordering=True`. With `reordering=True`:
+
+1. Dimensions are matched by name, not by interner ID.
+2. The levels of `other` are moved into the order of `self`. Each branch of `other` follows the
+   level order of a branch of `self` that has exactly the same set of dimensions; if several such
+   branches exist, the first one found (depth-first) is used. If there is none, the branch follows
+   the order in which dimensions are first seen in `self`, and dimensions that `self` does not
+   have are placed after those, in the order they have in `other`.
+3. The Qubes are then merged as usual.
+
+The structure of `self` is not changed, and an empty `self` is not reordered. Raises `ValueError`
+if a level of `other` that has to move carries per-coordinate metadata, if any branch of `self`
+or `other` has the same dimension more than once, or if `other` holds the same identifier more
+than once (in any level order, including a partial overlap such as `step=0/6` and `step=6`
+under the same other levels). The duplicate-identifier check only runs when levels have to be
+moved: an `other` already in the target order is merged as it is, without the check. Metadata
+with a single value per key is kept and moves with the data. The rebuilt `other` can be less
+compressed where sibling branches carry different metadata.
 
 ```python
-# a and b both have dimensions "a", "b", "c" but interned in a different order.
-a = Qube.from_datacube({"a": "1", "b": "x", "c": "10"}, ["a", "b", "c"])
-b = Qube.from_datacube({"c": "20", "b": "y", "a": "2"}, ["c", "b", "a"])
+a = Qube.from_datacube({"class": "od", "type": "pf", "step": [0, 6]})
+b = Qube.from_datacube({"step": [6], "type": "pf", "class": "od"})
 a.append(b, reordering=True)
+print(a)
+# root
+# └── class=od
+#     └── type=pf
+#         └── step=0/6
 ```
+
+Without `reordering=True`, `a` and `b` above would end up as two separate branches with the
+`step` value 6 listed twice. To put Qubes into a chosen order before merging, see `reorder`
+below.
 
 #### `append_many(others: list[Qube], reordering: bool = False) -> None`
 
@@ -216,8 +238,30 @@ qubes = [Qube.from_ascii(f"root\n└── class=c{i}, param=1") for i in range(
 base.append_many(qubes)
 ```
 
-`reordering` has the same meaning as for `append`: pass `True` if the Qubes being merged may not
-share a consistent dimension interning order.
+`reordering` has the same meaning as for `append`: pass `True` to move the levels of each Qube in
+`others` into the order of `self` (and of the Qubes merged before it) before merging. The call is
+atomic: if any Qube in `others` fails (`ValueError`, see `append`), nothing is changed.
+
+#### `reorder(order: list[str]) -> Qube`
+
+Return a **new** Qube in which the levels of each branch follow `order`. Dimensions not in
+`order` come after the listed ones, in their existing relative order. The original Qube is not
+modified. The same `ValueError` conditions as for `append(..., reordering=True)` apply
+(per-coordinate metadata on a level that has to move, a repeated dimension on a branch, or the
+same identifier held more than once). The duplicate-identifier check only runs when levels have
+to be moved: a Qube already in the requested order is returned as it is, without the check. The
+result can be less compressed where sibling branches carry different metadata.
+
+This is useful to put Qubes into a chosen order before merging:
+
+```python
+b = Qube.from_datacube({"step": [6], "type": "pf", "class": "od"})
+print(b.reorder(["class", "type", "step"]))
+# root
+# └── class=od
+#     └── type=pf
+#         └── step=6
+```
 
 #### `append_datacube(datacube: dict[str, str], order: list[str] | None = None, accept_existing_order: bool = False) -> None`
 

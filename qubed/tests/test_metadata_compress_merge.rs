@@ -1579,7 +1579,7 @@ fn append_opts_reordering_true_merges_metadata_by_name_despite_different_interni
     qb.set_metadata(p300, "location", MetadataValues::single_string("mn5")).unwrap();
 
     // ---- Merge with reordering=true: dimensions must be matched by name. ----
-    qa.append_opts(&mut qb, true);
+    qa.append_opts(&mut qb, true).unwrap();
 
     let class_node = find_child(&qa, qa.root(), "class", "1");
     let param100 = find_child(&qa, class_node, "param", "100");
