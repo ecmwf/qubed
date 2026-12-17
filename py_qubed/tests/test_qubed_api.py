@@ -185,7 +185,7 @@ def test_from_datacube_roundtrip_via_to_datacubes() -> None:
     assert len(datacubes) == 1
     assert datacubes[0]["class"] == "od"
     assert datacubes[0]["expver"] == "0001"
-    assert datacubes[0]["param"] == 1
+    assert datacubes[0]["param"] == "1"
 
 
 def test_from_datacube_multi_value_coords() -> None:

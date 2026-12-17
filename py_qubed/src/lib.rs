@@ -120,6 +120,16 @@ impl PyQube {
         }
     }
 
+    /// Build a Qube from a datacube dict `{dim: value}`.
+    ///
+    /// A single value is stored exactly like a one-item list: ints and floats keep their
+    /// type (a bool is stored as the int 1 or 0) and every other value is stored as its
+    /// `str()` text, so "130" and "20230914" stay text. Two kinds of single string are
+    /// parsed instead: a string containing "/" is read as the "/" mini-language (values
+    /// are split and their types guessed, "a/to/b/by/n" gives a range), and a string in
+    /// a range form written by `to_datacubes()` ("0:6:24" for integers, or the datetime
+    /// range text) is read back as a range. A string inside a list is never parsed.
+    /// `append_datacube` and `prepend` follow the same rule.
     #[staticmethod]
     #[pyo3(signature = (datacube, order=None))]
     pub fn from_datacube(
@@ -132,6 +142,7 @@ impl PyQube {
         Ok(Self { inner: Qube::from_datacube(&dc, Some(&effective_order)) })
     }
 
+    /// Append a datacube dict `{dim: value}`. Values are converted as in `from_datacube`.
     #[pyo3(signature = (datacube, order=None, accept_existing_order=false))]
     pub fn append_datacube(
         &mut self,
@@ -257,7 +268,8 @@ impl PyQube {
     ///
     /// Takes a datacube dict `{dim: value}` and optional order, mirroring
     /// `append_datacube`. The dimensions become ancestors of the current tree
-    /// (outermost first per `order`). Returns a new Qube.
+    /// (outermost first per `order`). Values are converted as in `from_datacube`.
+    /// Returns a new Qube.
     ///
     /// Examples:
     ///   q.prepend({"dataset": "foo"})
@@ -398,6 +410,12 @@ impl PyQube {
     /// object (unlike the Python-reference implementation which follows an
     /// immutable style).
     ///
+    /// Values are converted exactly as in `from_datacube`: list items are kept as
+    /// given (ints and floats stay numbers, anything else becomes its `str()` text),
+    /// and a single value is stored like a one-item list, except a single string in
+    /// the ``"/"`` mini-language or in a range form written by `to_datacubes()`,
+    /// which is parsed.
+    ///
     /// ```python
     /// q = Qube.from_datacube({"param": "2t/tp", "time": "0/1/2"}, ["param", "time"])
     /// q.expand({"ensemble": ["ens1", "ens2"]})
@@ -411,15 +429,7 @@ impl PyQube {
                 .extract()
                 .map_err(|_| PyTypeError::new_err("expand: dimension keys must be strings"))?;
 
-            let coords = if v.is_instance_of::<PyList>() {
-                let lst = v.cast::<PyList>().map_err(|e| PyTypeError::new_err(e.to_string()))?;
-                let joined = join_pylist_as_path(lst)?;
-                Coordinates::from_string(&joined)
-            } else {
-                let py_str = v.str()?;
-                let s: String = py_str.extract()?;
-                Coordinates::from_string(&s)
-            };
+            let coords = pyvalue_to_coords(&v)?;
 
             self.inner.expand(&key, coords).map_err(PyTypeError::new_err)?;
         }
@@ -946,39 +956,53 @@ fn pydict_to_datacube(datacube: Bound<'_, PyDict>) -> PyResult<(Datacube, Vec<St
         let key: String =
             k.extract().map_err(|_| PyTypeError::new_err("datacube keys must be strings"))?;
         key_order.push(key.clone());
-        let coords = if v.is_instance_of::<PyList>() {
-            let lst = v.cast::<PyList>().map_err(|e| PyTypeError::new_err(e.to_string()))?;
-            pylist_to_coords(lst)?
-        } else if v.is_instance_of::<PyInt>() {
-            let val: i32 = v.extract()?;
-            Coordinates::from(val)
-        } else if v.is_instance_of::<PyFloat>() {
-            let val: f64 = v.extract()?;
-            Coordinates::from(val)
-        } else {
-            let s: String = v.extract().unwrap_or_else(|_| v.str().unwrap().extract().unwrap());
-            Coordinates::from_string(&s)
-        };
-        dc.add_coordinate(&key, coords);
+        dc.add_coordinate(&key, pyvalue_to_coords(&v)?);
     }
     Ok((dc, key_order))
 }
 
+/// Convert the value of one dimension (as given to `from_datacube`, `expand`, ...) to
+/// Coordinates. A list keeps its items as given (see `append_pyitem`). A single value is
+/// stored like a one-item list, except a single string in the "/" mini-language or in a range
+/// form written by `to_datacubes()`, which is parsed by `Coordinates::from_string`.
+fn pyvalue_to_coords(v: &Bound<'_, PyAny>) -> PyResult<Coordinates> {
+    if v.is_instance_of::<PyList>() {
+        let lst = v.cast::<PyList>().map_err(|e| PyTypeError::new_err(e.to_string()))?;
+        return pylist_to_coords(lst);
+    }
+    if v.is_instance_of::<PyString>() {
+        let s: String = v.extract()?;
+        if s.contains('/') || Coordinates::is_range_text(&s) {
+            return Ok(Coordinates::from_string(&s));
+        }
+    }
+    let mut coords = Coordinates::new();
+    append_pyitem(&mut coords, v)?;
+    Ok(coords)
+}
+
+/// Append one Python value to `coords`: ints and floats keep their type (a bool is an int),
+/// every other value is stored as its `str()` text.
+fn append_pyitem(coords: &mut Coordinates, item: &Bound<'_, PyAny>) -> PyResult<()> {
+    if item.is_instance_of::<PyInt>() {
+        let val: i32 = item.extract()?;
+        coords.append(val);
+    } else if item.is_instance_of::<PyFloat>() {
+        let val: f64 = item.extract()?;
+        coords.append(val);
+    } else {
+        let s: String = item.str()?.extract()?;
+        coords.append(s);
+    }
+    Ok(())
+}
+
 /// Build Coordinates from a Python list, preserving the types of the elements.
-/// If the list contains ints, store as integers. If strings, store as strings.
+/// Ints and floats keep their type; every other item is stored as its `str()` text.
 fn pylist_to_coords(lst: &Bound<'_, PyList>) -> PyResult<Coordinates> {
     let mut coords = Coordinates::new();
     for item in lst.iter() {
-        if item.is_instance_of::<PyInt>() {
-            let val: i32 = item.extract()?;
-            coords.append(val);
-        } else if item.is_instance_of::<PyFloat>() {
-            let val: f64 = item.extract()?;
-            coords.append(val);
-        } else {
-            let s: String = item.str()?.extract()?;
-            coords.append(s);
-        }
+        append_pyitem(&mut coords, &item)?;
     }
     Ok(coords)
 }
