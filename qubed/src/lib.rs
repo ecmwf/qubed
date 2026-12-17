@@ -5,6 +5,7 @@ mod difference;
 mod merge;
 pub mod metadata;
 mod qube;
+mod reorder;
 pub mod select;
 pub mod serde;
 mod utils;

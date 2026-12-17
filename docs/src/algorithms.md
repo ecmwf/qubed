@@ -116,14 +116,41 @@ dimensions in the same order — if not, two different dimension names could end
 same integer ID, causing their coordinates to be incorrectly grouped (or in the worst case,
 intersected against each other) instead of kept separate.
 
-When `reordering=true` is passed to `append_opts`/`append_many_opts`, a translation map
-(`HashMap<Dimension, Dimension>`) is built before merging by interning every dimension name from
-`other` into `self`'s key_store and recording the ID correspondence. During `node_merge`, children
-from `other` are grouped using their *translated* dimension ID, so dimensions are always matched
-by name rather than by incidental integer ID overlap. This also enables correctly handling the
-case where a dimension exists only in `other`: its subtree is copied wholesale into `self` rather
-than silently dropped or merged into the wrong dimension's children.
+When `reordering=true` is passed to `append_opts`/`append_many_opts`, the merge has two extra
+steps before `node_merge`:
 
-`reordering=true` has a small up-front cost (interning all of `other`'s dimension names) and
-should be used whenever the two Qubes being merged cannot be guaranteed to share a consistent
-dimension ordering.
+1. **Level reordering.** `other` is rebuilt so that each of its branches follows a target level
+   order taken from `self`:
+   - If `self` has a branch with exactly the same set of dimensions, the target is the level order
+     of that branch. If several such branches exist, the first one in depth-first order wins.
+   - Otherwise the target is the order in which dimensions are first seen in a depth-first walk of
+     `self`, with dimensions that `self` lacks placed after, in `other`'s own relative order.
+
+   Branches already in their target order are not rebuilt. `self` is never reordered, and an empty
+   `self` skips this step. Metadata with a single value per key moves with the data. Per-coordinate
+   metadata on a level that has to move, a branch with a repeated dimension (in `self` or
+   `other`), or an `other` that holds the same identifier more than once (in any level order,
+   including a partial overlap such as `step=0/6` and `step=6` under the same other levels), makes
+   the call return `Err`. The duplicate-identifier check only runs when levels have to be moved;
+   an `other` already in its target order is merged as it is, without the check. A rebuilt branch is merged with its siblings only where the metadata of
+   every identifier stays the same, so the rebuilt `other` can be less compressed than a plain
+   `compress()` would leave it where sibling branches carry different metadata.
+2. **Dimension translation.** A translation map (`HashMap<Dimension, Dimension>`) is built by
+   interning every dimension name from `other` into `self`'s key_store and recording the ID
+   correspondence. During `node_merge`, children from `other` are grouped using their *translated*
+   dimension ID, so dimensions are always matched by name rather than by incidental integer ID
+   overlap.
+
+Because `other` now follows `self`'s level order, branches that differ only in level order are
+merged into one branch instead of being kept side by side. A dimension that exists only in `other`
+is placed after the dimensions that `self` knows, and its subtree is copied into `self`.
+
+`append_many_opts` computes the target orders once, extending them with the dimension sets of each
+earlier `other`. It reorders all `others` before merging any, so if one of them fails, nothing is
+changed.
+
+With `reordering=false`, dimensions are matched by interner ID and no levels are moved, as before.
+`reordering=true` costs a walk over the leaf paths of `self` and a rebuild of the branches of
+`other` that are out of order, and should be used whenever the two Qubes being merged cannot be
+guaranteed to share a consistent dimension ordering. The same reordering is available on its own
+as `Qube::reorder`.

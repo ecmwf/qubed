@@ -253,6 +253,20 @@ impl PyQube {
         Ok(PyQube { inner: result })
     }
 
+    /// Return a new Qube whose levels, on every branch, are sorted by their position in `order`.
+    ///
+    /// Dimensions not in `order` come after the listed ones, in their existing relative order;
+    /// names in `order` that a branch does not have are ignored. Coordinates are unchanged and
+    /// this Qube is not modified. Raises `ValueError` if a branch repeats a dimension, if a
+    /// level that would move carries per-coordinate metadata, or if two branches hold the same
+    /// identifier. The duplicate-identifier check only runs when a level has to move; a Qube
+    /// already in the requested order is returned as it is, without the check.
+    pub fn reorder(&self, order: Vec<String>) -> PyResult<Self> {
+        let order: Vec<&str> = order.iter().map(String::as_str).collect();
+        let inner = self.inner.reorder(&order).map_err(PyValueError::new_err)?;
+        Ok(PyQube { inner })
+    }
+
     /// Wrap this Qube under new parent node(s).
     ///
     /// Takes a datacube dict `{dim: value}` and optional order, mirroring
@@ -284,8 +298,7 @@ impl PyQube {
     #[pyo3(signature = (other, reordering=false))]
     pub fn append(&mut self, other: &Bound<'_, PyQube>, reordering: bool) -> PyResult<()> {
         let mut other_mut = other.borrow_mut();
-        self.inner.append_opts(&mut other_mut.inner, reordering);
-        Ok(())
+        self.inner.append_opts(&mut other_mut.inner, reordering).map_err(PyValueError::new_err)
     }
 
     #[pyo3(name = "__or__")]
@@ -319,10 +332,35 @@ impl PyQube {
         }
 
         let py = others.py();
-        for py_qube in validated_qubes {
+
+        // With reordering, check and reorder every qube before anything is changed, so an
+        // error leaves `self` and all of `others` as they were.
+        let mut staged: Vec<Option<Qube>> = if reordering {
+            let borrowed: Vec<PyRef<'_, PyQube>> =
+                validated_qubes.iter().map(|q| q.bind(py).borrow()).collect();
+            let refs: Vec<&Qube> = borrowed.iter().map(|q| &q.inner).collect();
+            self.inner.reorder_for_append(&refs).map_err(PyValueError::new_err)?
+        } else {
+            Vec::new()
+        };
+
+        for (i, py_qube) in validated_qubes.iter().enumerate() {
             let bound_qube = py_qube.bind(py);
             let mut other_mut = bound_qube.borrow_mut();
-            self.inner.append_opts(&mut other_mut.inner, reordering);
+            if reordering {
+                // A qube that appears twice in the list is already cleared the second time.
+                match staged[i].take() {
+                    Some(mut reordered) if !other_mut.inner.is_empty() => {
+                        self.inner.append_reordered(&mut reordered);
+                        other_mut.inner = Qube::new();
+                    }
+                    _ => self.inner.append_reordered(&mut other_mut.inner),
+                }
+            } else {
+                self.inner
+                    .append_opts(&mut other_mut.inner, false)
+                    .map_err(PyValueError::new_err)?;
+            }
         }
         Ok(())
     }
