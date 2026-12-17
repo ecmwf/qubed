@@ -114,7 +114,8 @@ impl Qube {
 
                     let coordinates = child_node.coordinates();
 
-                    let intersection_result = coordinates.intersect(selection_coordinates);
+                    let intersection_result =
+                        coordinates.intersect_for_select(selection_coordinates);
                     let intersection = &intersection_result.intersection;
                     if intersection.is_empty() {
                         continue;
@@ -122,7 +123,7 @@ impl Qube {
 
                     // Record that these values exist in the source Qube.
                     if let Some(remaining) = unmatched.get_mut(dimension_str) {
-                        *remaining = remaining.intersect(intersection).only_a;
+                        *remaining = remaining.intersect_for_select(intersection).only_a;
                     }
 
                     let new_child = result.get_or_create_child(

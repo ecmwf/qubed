@@ -78,3 +78,36 @@ fn datetime_with_time_does_not_match_integer_date() {
         .unwrap();
     assert!(sel.all_unique_dim_coords().is_empty());
 }
+
+#[test]
+fn mixed_time_request_matches_the_midnight_integer_date() {
+    // A datetime with a time-of-day never matches, but it must not stop the midnight
+    // datetime in the same request from matching its integer date.
+    let q = int_date_qube();
+    let request = || Coordinates::from_string("2000-01-01T00:00:00/2000-01-01T06:00:00");
+    for mode in [SelectMode::Default, SelectMode::Prune] {
+        let sel = q.select(&[("date", request())], mode).unwrap();
+        let dates = sel.all_unique_dim_coords().get("date").cloned().expect("date axis");
+        assert!(matches!(dates, Coordinates::Integers(_)), "{dates:?}");
+        assert_eq!(dates.to_string(), "20000101");
+    }
+}
+
+#[test]
+fn strict_mixed_time_request_reports_only_the_time_of_day_value() {
+    let q = int_date_qube();
+    let err = q
+        .select(
+            &[("date", Coordinates::from_string("2000-01-01T00:00:00/2000-01-01T06:00:00"))],
+            SelectMode::Strict,
+        )
+        .unwrap_err();
+    assert!(err.contains("date=2000-01-01T06:00:00"), "{err}");
+    assert!(!err.contains("20000101"), "the matched midnight date must not be reported: {err}");
+
+    // Without the 06:00 value strict passes.
+    assert!(
+        q.select(&[("date", Coordinates::from_string("2000-01-01T00:00:00"))], SelectMode::Strict)
+            .is_ok()
+    );
+}

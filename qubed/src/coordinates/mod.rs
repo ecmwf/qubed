@@ -456,44 +456,100 @@ impl Coordinates {
             }
             // Integer dates (YYYYMMDD, e.g. from fdb-scanner JSON) vs datetime
             // values (e.g. a date-like selection string, which from_string
-            // auto-detects as DateTimes). Compare them as YYYYMMDD integers;
-            // each side of the result keeps its own original type.
-            (Coordinates::Integers(a), Coordinates::DateTimes(b)) => match dts_as_yyyymmdd(b) {
-                Some(b_ints) => {
-                    let r = a.intersect(&b_ints);
-                    IntersectionResult {
-                        intersection: wrap_ints(r.intersection),
-                        only_a: wrap_ints(r.only_a),
-                        only_b: ints_as_dts(&r.only_b),
-                    }
+            // auto-detects as DateTimes). Datetimes at midnight are compared as
+            // YYYYMMDD integers; a datetime with a time-of-day never matches an
+            // integer date and stays in its own side's remainder. Each side of the
+            // result keeps its own original type.
+            (Coordinates::Integers(a), Coordinates::DateTimes(b)) => {
+                let (b_ints, b_timed) = split_midnight_dts(b);
+                if b_ints.len() == 0 {
+                    return IntersectionResult {
+                        intersection: Coordinates::Empty,
+                        only_a: self.clone(),
+                        only_b: other.clone(),
+                    };
                 }
-                None => IntersectionResult {
-                    intersection: Coordinates::Empty,
-                    only_a: self.clone(),
-                    only_b: other.clone(),
-                },
-            },
-            (Coordinates::DateTimes(a), Coordinates::Integers(b)) => match dts_as_yyyymmdd(a) {
-                Some(a_ints) => {
-                    let r = a_ints.intersect(b);
-                    IntersectionResult {
-                        intersection: ints_as_dts(&r.intersection),
-                        only_a: ints_as_dts(&r.only_a),
-                        only_b: wrap_ints(r.only_b),
-                    }
+                let r = a.intersect(&b_ints);
+                let mut only_b = ints_as_dts(&r.only_b);
+                only_b.extend(&b_timed);
+                IntersectionResult {
+                    intersection: wrap_ints(r.intersection),
+                    only_a: wrap_ints(r.only_a),
+                    only_b,
                 }
-                None => IntersectionResult {
-                    intersection: Coordinates::Empty,
-                    only_a: self.clone(),
-                    only_b: other.clone(),
-                },
-            },
+            }
+            (Coordinates::DateTimes(a), Coordinates::Integers(b)) => {
+                let (a_ints, a_timed) = split_midnight_dts(a);
+                if a_ints.len() == 0 {
+                    return IntersectionResult {
+                        intersection: Coordinates::Empty,
+                        only_a: self.clone(),
+                        only_b: other.clone(),
+                    };
+                }
+                let r = a_ints.intersect(b);
+                let mut only_a = ints_as_dts(&r.only_a);
+                only_a.extend(&a_timed);
+                IntersectionResult {
+                    intersection: ints_as_dts(&r.intersection),
+                    only_a,
+                    only_b: wrap_ints(r.only_b),
+                }
+            }
             // Type mismatch: no overlap (e.g. Integers vs Strings)
             _ => IntersectionResult {
                 intersection: Coordinates::Empty,
                 only_a: self.clone(),
                 only_b: other.clone(),
             },
+        }
+    }
+
+    /// Intersection used by `select`, which also matches text against typed values.
+    ///
+    /// Python's `from_datacube` can store list items as text (`"167"`, `"1.5"`,
+    /// `"2024-01-01 00:00:00"`), while `select` reads every request with
+    /// `Coordinates::from_string`, so the same value can differ in type.
+    /// When one side is `Strings` and the other is `Integers`, `Floats` or `DateTimes`,
+    /// a text value matches when `from_string` applied to that single text gives a value
+    /// that `intersect` would find in the other side (so the Integers/DateTimes date
+    /// bridge applies too). Each text is parsed once and checked by membership, without
+    /// enumerating ranges. Text that `from_string` does not
+    /// read as one plain value (it contains "/" or "|", is a range, or stays text, such
+    /// as "0001") is only compared literally, so it never matches a typed value.
+    ///
+    /// `intersection` holds the matching values of `self` (in its own type and form),
+    /// `only_a` the unmatched values of `self`, `only_b` the unmatched values of `other`.
+    /// Every other pair of types returns exactly what `intersect` returns.
+    pub fn intersect_for_select(&self, other: &Coordinates) -> IntersectionResult<Coordinates> {
+        match (self, other) {
+            (
+                Coordinates::Strings(texts),
+                typed @ (Coordinates::Integers(_)
+                | Coordinates::Floats(_)
+                | Coordinates::DateTimes(_)),
+            ) => {
+                let m = match_texts_to_typed(texts, typed);
+                IntersectionResult {
+                    intersection: wrap_strs(m.matched_texts),
+                    only_a: wrap_strs(m.unmatched_texts),
+                    only_b: m.typed_rest,
+                }
+            }
+            (
+                typed @ (Coordinates::Integers(_)
+                | Coordinates::Floats(_)
+                | Coordinates::DateTimes(_)),
+                Coordinates::Strings(texts),
+            ) => {
+                let m = match_texts_to_typed(texts, typed);
+                IntersectionResult {
+                    intersection: m.matched_typed,
+                    only_a: m.typed_rest,
+                    only_b: wrap_strs(m.unmatched_texts),
+                }
+            }
+            _ => self.intersect(other),
         }
     }
 
@@ -752,22 +808,22 @@ fn wrap_strs(c: strings::StringCoordinates) -> Coordinates {
     if c.len() == 0 { Coordinates::Empty } else { Coordinates::Strings(c) }
 }
 
-/// Datetimes as YYYYMMDD integers, or None if any value is not at midnight
-/// (a datetime with a time-of-day cannot equal a plain integer date).
-fn dts_as_yyyymmdd(d: &datetime::DateTimeCoordinates) -> Option<IntegerCoordinates> {
-    use chrono::{Datelike, Timelike};
+/// Split datetimes into the midnight ones as YYYYMMDD integers and the ones with a
+/// time-of-day (which cannot equal a plain integer date) as DateTimes.
+fn split_midnight_dts(d: &datetime::DateTimeCoordinates) -> (IntegerCoordinates, Coordinates) {
     let values: Vec<NaiveDateTime> = match d {
         datetime::DateTimeCoordinates::List(l) => l.iter().copied().collect(),
         datetime::DateTimeCoordinates::RangeSet(rs) => rs.iter().flat_map(|r| r.iter()).collect(),
     };
-    let mut out = IntegerCoordinates::default();
+    let mut midnight = IntegerCoordinates::default();
+    let mut timed = datetime::DateTimeCoordinates::default();
     for v in values {
-        if v.hour() != 0 || v.minute() != 0 || v.second() != 0 {
-            return None;
+        match dt_as_yyyymmdd(v) {
+            Some(date) => midnight.append(date),
+            None => timed.append(v),
         }
-        out.append(v.year() * 10_000 + v.month() as i32 * 100 + v.day() as i32);
     }
-    Some(out)
+    (midnight, wrap_dts(timed))
 }
 
 /// YYYYMMDD integers back to datetimes (values that are not valid dates are dropped).
@@ -791,6 +847,221 @@ fn wrap_dts(c: datetime::DateTimeCoordinates) -> Coordinates {
 
 fn wrap_floats(c: floats::FloatCoordinates) -> Coordinates {
     if c.len() == 0 { Coordinates::Empty } else { Coordinates::Floats(c) }
+}
+
+/// One value read from a stored text, or a typed value matched by it.
+enum SingleValue {
+    Int(i32),
+    Float(f64),
+    DateTime(NaiveDateTime),
+}
+
+/// Read one stored text value the way `select` reads a request. Returns `None` unless it
+/// gives exactly one plain integer, float or datetime (no "/" list, "|" or range syntax).
+fn parse_single_text_value(text: &str) -> Option<SingleValue> {
+    if text.contains('/') || text.contains('|') {
+        return None;
+    }
+    match Coordinates::from_string(text) {
+        Coordinates::Integers(IntegerCoordinates::Set(s)) if s.len() == 1 => {
+            s.iter().next().map(|v| SingleValue::Int(*v))
+        }
+        Coordinates::Floats(FloatCoordinates::List(l)) if l.len() == 1 => {
+            l.iter().next().map(|v| SingleValue::Float(*v))
+        }
+        Coordinates::DateTimes(DateTimeCoordinates::List(l)) if l.len() == 1 => {
+            l.iter().next().map(|v| SingleValue::DateTime(*v))
+        }
+        _ => None,
+    }
+}
+
+/// A datetime at midnight as a YYYYMMDD integer (None if it has a time-of-day).
+fn dt_as_yyyymmdd(d: NaiveDateTime) -> Option<i32> {
+    use chrono::{Datelike, Timelike};
+    if d.hour() != 0 || d.minute() != 0 || d.second() != 0 {
+        return None;
+    }
+    Some(d.year() * 10_000 + d.month() as i32 * 100 + d.day() as i32)
+}
+
+/// Membership tests of single values in the typed side, with the lookup tables built once.
+struct TypedLookup<'a> {
+    typed: &'a Coordinates,
+    float_bits: std::collections::HashSet<u64>,
+    dt_values: std::collections::HashSet<NaiveDateTime>,
+}
+
+impl<'a> TypedLookup<'a> {
+    fn new(typed: &'a Coordinates) -> Self {
+        let mut float_bits = std::collections::HashSet::new();
+        let mut dt_values = std::collections::HashSet::new();
+        match typed {
+            Coordinates::Floats(FloatCoordinates::List(l)) => {
+                float_bits.extend(l.iter().map(|v| v.to_bits()));
+            }
+            Coordinates::DateTimes(DateTimeCoordinates::List(l)) => {
+                dt_values.extend(l.iter().copied());
+            }
+            _ => {}
+        }
+        TypedLookup { typed, float_bits, dt_values }
+    }
+
+    fn contains_dt(&self, d: NaiveDateTime) -> bool {
+        match self.typed {
+            Coordinates::DateTimes(DateTimeCoordinates::RangeSet(rs)) => {
+                rs.iter().any(|r| r.contains(d))
+            }
+            _ => self.dt_values.contains(&d),
+        }
+    }
+
+    /// The typed value that `value` matches, if any. Same pairs as `Coordinates::intersect`,
+    /// including the Integers<->DateTimes (YYYYMMDD) bridge.
+    fn hit(&self, value: &SingleValue) -> Option<SingleValue> {
+        match (self.typed, value) {
+            (Coordinates::Integers(ints), SingleValue::Int(v)) => {
+                ints.contains(*v).then(|| SingleValue::Int(*v))
+            }
+            (Coordinates::Integers(ints), SingleValue::DateTime(d)) => {
+                let v = dt_as_yyyymmdd(*d)?;
+                ints.contains(v).then(|| SingleValue::Int(v))
+            }
+            (Coordinates::Floats(_), SingleValue::Float(f)) => {
+                self.float_bits.contains(&f.to_bits()).then(|| SingleValue::Float(*f))
+            }
+            (Coordinates::DateTimes(_), SingleValue::DateTime(d)) => {
+                self.contains_dt(*d).then(|| SingleValue::DateTime(*d))
+            }
+            (Coordinates::DateTimes(_), SingleValue::Int(v)) => {
+                // Only a midnight date equals an integer date.
+                let d = DateTimeCoordinates::parse_from_str(&v.to_string())?;
+                if dt_as_yyyymmdd(d)? != *v {
+                    return None;
+                }
+                self.contains_dt(d).then(|| SingleValue::DateTime(d))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// `ranges` without the given sorted, distinct `values`; the ranges are split, never enumerated.
+fn ranges_minus_values(
+    ranges: &tiny_vec::TinyVec<integers::IntegerRange, 2>,
+    values: &[i32],
+) -> IntegerCoordinates {
+    use integers::IntegerRange;
+    let mut out: tiny_vec::TinyVec<IntegerRange, 2> = tiny_vec::TinyVec::new();
+    for r in ranges.iter() {
+        let step = r.step_size() as i64;
+        let mut next = r.start as i64;
+        for &v in values.iter().filter(|&&v| r.contains(v)) {
+            let v = v as i64;
+            if v > next {
+                out.push(IntegerRange::new(next as i32, (v - step) as i32, r.step.get()));
+            }
+            next = v + step;
+        }
+        if next <= r.end as i64 {
+            out.push(IntegerRange::new(next as i32, r.end, r.step.get()));
+        }
+    }
+    IntegerCoordinates::RangeSet(out)
+}
+
+/// Result of matching text values against typed (non-text) coordinates.
+struct TextTypedMatch {
+    matched_texts: StringCoordinates,
+    unmatched_texts: StringCoordinates,
+    /// Values of the typed side matched by at least one text (typed side's own type).
+    matched_typed: Coordinates,
+    /// Values of the typed side not matched by any text (typed side's own type).
+    typed_rest: Coordinates,
+}
+
+/// Parse each stored text once and test it against `typed` by membership. The matched
+/// typed values are collected without duplicates, and the typed remainder costs at most one
+/// same-type `intersect` (none for integer ranges, which are split instead of enumerated).
+fn match_texts_to_typed(texts: &StringCoordinates, typed: &Coordinates) -> TextTypedMatch {
+    let lookup = TypedLookup::new(typed);
+    let mut matched_texts = StringCoordinates::default();
+    let mut unmatched_texts = StringCoordinates::default();
+    let mut hit_ints: Vec<i32> = Vec::new();
+    let mut hit_floats = std::collections::HashSet::new();
+    let mut hit_dts = std::collections::HashSet::new();
+
+    let StringCoordinates::Set(set) = texts;
+    for text in set.iter() {
+        let text = text.to_string();
+        match parse_single_text_value(&text).and_then(|v| lookup.hit(&v)) {
+            Some(hit) => {
+                match hit {
+                    SingleValue::Int(v) => hit_ints.push(v),
+                    SingleValue::Float(f) => {
+                        hit_floats.insert(f.to_bits());
+                    }
+                    SingleValue::DateTime(d) => {
+                        hit_dts.insert(d);
+                    }
+                }
+                matched_texts.append(text);
+            }
+            None => unmatched_texts.append(text),
+        }
+    }
+
+    hit_ints.sort_unstable();
+    hit_ints.dedup();
+    let (matched_typed, typed_rest) = if matched_texts.len() == 0 {
+        (Coordinates::Empty, typed.clone())
+    } else {
+        match typed {
+            Coordinates::Integers(ints) => {
+                let mut matched = IntegerCoordinates::default();
+                hit_ints.iter().for_each(|&v| matched.append(v));
+                let matched = Coordinates::Integers(matched);
+                let rest = match ints {
+                    IntegerCoordinates::RangeSet(ranges) => {
+                        wrap_ints(ranges_minus_values(ranges, &hit_ints))
+                    }
+                    IntegerCoordinates::Set(_) => typed.intersect(&matched).only_a,
+                };
+                (matched, rest)
+            }
+            Coordinates::Floats(FloatCoordinates::List(l)) => {
+                // Keep the typed side's own order.
+                let mut matched = FloatCoordinates::default();
+                for v in l.iter().filter(|v| hit_floats.remove(&v.to_bits())) {
+                    matched.append(*v);
+                }
+                let matched = Coordinates::Floats(matched);
+                let rest = typed.intersect(&matched).only_a;
+                (matched, rest)
+            }
+            Coordinates::DateTimes(dts) => {
+                let mut matched = DateTimeCoordinates::default();
+                match dts {
+                    DateTimeCoordinates::List(l) => {
+                        for v in l.iter().filter(|v| hit_dts.remove(*v)) {
+                            matched.append(*v);
+                        }
+                    }
+                    DateTimeCoordinates::RangeSet(_) => {
+                        let mut sorted: Vec<NaiveDateTime> = hit_dts.into_iter().collect();
+                        sorted.sort_unstable();
+                        sorted.into_iter().for_each(|v| matched.append(v));
+                    }
+                }
+                let matched = Coordinates::DateTimes(matched);
+                let rest = typed.intersect(&matched).only_a;
+                (matched, rest)
+            }
+            _ => (Coordinates::Empty, typed.clone()),
+        }
+    };
+    TextTypedMatch { matched_texts, unmatched_texts, matched_typed, typed_rest }
 }
 
 #[derive(Debug, Clone, PartialEq)]
