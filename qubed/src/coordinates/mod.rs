@@ -882,13 +882,11 @@ impl Coordinates {
             },
             Coordinates::DateTimes(dts) => match dts {
                 datetime::DateTimeCoordinates::List(list) => {
-                    list.iter().map(|v| v.format("%Y%m%dT%H%M").to_string()).collect()
+                    list.iter().map(|v| datetime::format_dt_smart(*v)).collect()
                 }
-                datetime::DateTimeCoordinates::RangeSet(ranges) => ranges
-                    .iter()
-                    .flat_map(|r| r.iter())
-                    .map(|v| v.format("%Y%m%dT%H%M").to_string())
-                    .collect(),
+                datetime::DateTimeCoordinates::RangeSet(ranges) => {
+                    ranges.iter().flat_map(|r| r.iter()).map(datetime::format_dt_smart).collect()
+                }
             },
             Coordinates::Mixed(_) => vec![],
         }
@@ -1012,8 +1010,7 @@ impl Coordinates {
                             let vals: Vec<Value> = list
                                 .iter()
                                 .map(|dt: &NaiveDateTime| {
-                                    // Serialize NaiveDateTime as an ISO-like string without timezone.
-                                    Value::String(dt.format("%Y%m%dT%H%M").to_string())
+                                    Value::String(datetime::format_dt_smart(*dt))
                                 })
                                 .collect();
                             map.insert("datetimes".to_string(), Value::Array(vals));
@@ -1036,9 +1033,7 @@ impl Coordinates {
                 datetime::DateTimeCoordinates::List(list) => {
                     let vals: Vec<Value> = list
                         .iter()
-                        .map(|dt: &NaiveDateTime| {
-                            Value::String(dt.format("%Y%m%dT%H%M").to_string())
-                        })
+                        .map(|dt: &NaiveDateTime| Value::String(datetime::format_dt_smart(*dt)))
                         .collect();
                     Value::Array(vals)
                 }

@@ -11,7 +11,8 @@ use crate::coordinates::{Coordinates, IntersectionResult};
 ///
 /// This keeps display output concise for the common ECMWF case where dates
 /// carry no time component, while still being unambiguous for genuine datetimes.
-fn format_dt_smart(dt: NaiveDateTime) -> String {
+/// Every list datetime in text and JSON output goes through this function.
+pub(crate) fn format_dt_smart(dt: NaiveDateTime) -> String {
     let midnight = NaiveTime::from_hms_opt(0, 0, 0).unwrap();
     if dt.time() == midnight {
         dt.format("%Y%m%d").to_string()

@@ -173,6 +173,8 @@ for dc in q.to_datacubes():
 # ...
 ```
 
+Datetime values are written as `YYYYMMDD` at midnight and `YYYY-MM-DDTHH:MM:SS` otherwise (for example `20230914` and `2023-09-14T06:30:45`). This is the same text as in `to_ascii()`, `to_json()`, `axes()` and the JSON exports. Date ranges keep the form `start:<step>s:end`.
+
 ---
 
 ### Merging
@@ -357,6 +359,8 @@ ax = q.axes()
 # {'param': ['2t', 'tp'], 'time': ['0', '1', '2']}
 assert set(ax["param"]) == {"2t", "tp"}
 ```
+
+Datetime coordinates are listed as `YYYYMMDD` at midnight and `YYYY-MM-DDTHH:MM:SS` otherwise, so every value returned here can be passed to `contains()`.
 
 #### `dimensions() -> set[str]`
 
